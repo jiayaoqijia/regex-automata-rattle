@@ -1,0 +1,201 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The points of a node hold no `Match`, so the program of a pattern has one, at its end.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use None, Option, Some, ⊤
+from Rattle.regex_automata.specs use
+    chain, chain_entry, copies, copies_entry, entry, plus, points, program, reads, size, split, star
+from Rattle.regex_automata.specs.Lemmas.Graph use
+    accept_complete, accept_sound, finish, length_points, length_program, program_finish
+from Rattle.regex_automata.specs use Matches, Walk
+from Rattle.regex_automata.types use Alt, Cat, Char, Check, Class, Empty, Group, Inst, Look, Match, Node, Repeat, Save, Split
+from native.Bool use eqb
+from native.List use get_or, get_or-append, get_or-append_right, length, length-append
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from native.Nat use add-mul, suc-mul
+
+abbrev tag : Inst → ℕ
+tag (Char _ _) = 0
+tag (Check _ _) = 1
+tag (Split _ _) = 2
+tag (Save _ _) = 3
+tag Match = 4
+
+abbrev pub NoMatch : List Inst → Type 0
+NoMatch xs = (k : ℕ) → k < length xs → get_or xs k Match ≡ Match → ⊥
+
+pub nm_nil : NoMatch []
+nm_nil k lt e = absurd omega
+
+pub nm_one : (x : Inst) → (x ≡ Match → ⊥) → NoMatch [ x ]
+nm_one x ne zero lt e = ne e
+nm_one x ne (suc k) lt e = absurd omega
+
+pub nm_app : (xs ys : List Inst) → NoMatch xs → NoMatch ys → NoMatch (xs ++ ys)
+nm_app xs ys hx hy k lt e =
+    let l = length-append xs ys in
+    let cases : (k < length xs) ⊎ (length xs ≤ k) = omega in
+    elim cases [
+      | inl lk ↦ hx k lk (sym (get_or-append xs ys Match k lk) ∙ e)
+      | inr gk ↦ hy (k - length xs) omega (sym (get_or-append_right xs ys Match k gk) ∙ e)
+    ]
+
+pub nm_cons : (x : Inst) (xs : List Inst) → (x ≡ Match → ⊥) → NoMatch xs → NoMatch (x ∷ xs)
+nm_cons x xs ne h = nm_app [ x ] xs (nm_one x ne) h
+
+pub split_nm : (g : Bool) (a b : ℕ) → split g a b ≡ Match → ⊥
+split_nm true a b e = absurd (omega (ap tag e))
+split_nm false a b e = absurd (omega (ap tag e))
+
+pub cond_nm : (b : Bool) (x y : List Inst) → NoMatch x → NoMatch y → NoMatch (cond b x y)
+cond_nm true x y hx hy = hx
+cond_nm false x y hx hy = hy
+
+abbrev Free : (pa : ℕ → ℕ → List Inst) → Type 0
+Free pa = (b nx : ℕ) → NoMatch (pa b nx)
+
+pub nm_copies : (k : ℕ) (pa : ℕ → ℕ → List Inst) (ea : ℕ → ℕ → ℕ) (sa base next : ℕ) → Free pa
+    → NoMatch (copies k pa ea sa base next)
+nm_copies zero pa ea sa base next h = nm_nil
+nm_copies (suc k) pa ea sa base next h =
+    nm_app (pa base (copies_entry k ea sa (base + sa) next)) (copies k pa ea sa (base + sa) next)
+      (h base (copies_entry k ea sa (base + sa) next)) (nm_copies k pa ea sa (base + sa) next h)
+
+pub nm_chain : (k : ℕ) (pa : ℕ → ℕ → List Inst) (ea : ℕ → ℕ → ℕ) (sa : ℕ) (g : Bool) (base next : ℕ) → Free pa
+    → NoMatch (chain k pa ea sa g base next)
+nm_chain zero pa ea sa g base next h = nm_nil
+nm_chain (suc k) pa ea sa g base next h =
+    let e = chain_entry k (suc (base + sa)) next in
+    nm_cons (split g (ea (suc base) e) next) (pa (suc base) e ++ chain k pa ea sa g (suc (base + sa)) next)
+      (split_nm g (ea (suc base) e) next)
+      (nm_app (pa (suc base) e) (chain k pa ea sa g (suc (base + sa)) next) (h (suc base) e)
+        (nm_chain k pa ea sa g (suc (base + sa)) next h))
+
+pub nm_plus : (pa : ℕ → ℕ → List Inst) (ea : ℕ → ℕ → ℕ) (sa : ℕ) (g : Bool) (base next : ℕ) → Free pa
+    → NoMatch (plus pa ea sa g base next)
+nm_plus pa ea sa g base next h =
+    nm_app (pa base (base + sa)) [ split g (ea base (base + sa)) next ] (h base (base + sa))
+      (nm_one (split g (ea base (base + sa)) next) (split_nm g (ea base (base + sa)) next))
+
+pub nm_star : (ra : Bool) (pa : ℕ → ℕ → List Inst) (ea : ℕ → ℕ → ℕ) (sa : ℕ) (g : Bool) (base next : ℕ) → Free pa
+    → NoMatch (star ra pa ea sa g base next)
+nm_star ra pa ea sa g base next h =
+    let s1 = split g (ea (suc base) base) next in
+    let s2 = split g (ea (suc base) (suc (base + sa))) next in
+    cond_nm ra (s1 ∷ pa (suc base) base) (s2 ∷ (pa (suc base) (suc (base + sa)) ++ [ s2 ]))
+      (nm_cons s1 (pa (suc base) base) (split_nm g (ea (suc base) base) next) (h (suc base) base))
+      (nm_cons s2 (pa (suc base) (suc (base + sa)) ++ [ s2 ]) (split_nm g (ea (suc base) (suc (base + sa))) next)
+        (nm_app (pa (suc base) (suc (base + sa))) [ s2 ] (h (suc base) (suc (base + sa)))
+          (nm_one s2 (split_nm g (ea (suc base) (suc (base + sa))) next))))
+
+pub nm_points : (n : Node) (base next : ℕ) → NoMatch (points n base next)
+nm_points Empty base next = nm_nil
+nm_points (Class rs) base next = nm_one (Char rs next) (λ e. absurd (omega (ap tag e)))
+nm_points (Look kind) base next = nm_one (Check kind next) (λ e. absurd (omega (ap tag e)))
+nm_points (Cat a b) base next =
+    nm_app (points a base (entry b (base + size a) next)) (points b (base + size a) next)
+      (nm_points a base (entry b (base + size a) next)) (nm_points b (base + size a) next)
+nm_points (Alt a b) base next =
+    nm_cons (Split (entry a (suc base) next) (entry b (suc (base + size a)) next))
+      (points a (suc base) next ++ points b (suc (base + size a)) next) (λ e. absurd (omega (ap tag e)))
+      (nm_app (points a (suc base) next) (points b (suc (base + size a)) next) (nm_points a (suc base) next)
+        (nm_points b (suc (base + size a)) next))
+nm_points (Group g a) base next =
+    nm_cons (Save (2 * g) (entry a (suc base) (suc (base + size a))))
+      (points a (suc base) (suc (base + size a)) ++ [ Save (suc (2 * g)) next ]) (λ e. absurd (omega (ap tag e)))
+      (nm_app (points a (suc base) (suc (base + size a))) [ Save (suc (2 * g)) next ]
+        (nm_points a (suc base) (suc (base + size a))) (nm_one (Save (suc (2 * g)) next) (λ e. absurd (omega (ap tag e)))))
+nm_points (Repeat low (Some top) greedy a) base next =
+    let ce = chain_entry (top - low) (base + low * size a) next in
+    nm_app (copies low (points a) (entry a) (size a) base ce)
+      (chain (top - low) (points a) (entry a) (size a) greedy (base + low * size a) next)
+      (nm_copies low (points a) (entry a) (size a) base ce (λ b nx. nm_points a b nx))
+      (nm_chain (top - low) (points a) (entry a) (size a) greedy (base + low * size a) next (λ b nx. nm_points a b nx))
+nm_points (Repeat low None greedy a) base next =
+    let e1 = entry a (base + (low - 1) * size a) (base + low * size a) in
+    cond_nm (eqb low 0) (star (reads a) (points a) (entry a) (size a) greedy base next)
+      (copies (low - 1) (points a) (entry a) (size a) base e1
+        ++ plus (points a) (entry a) (size a) greedy (base + (low - 1) * size a) next)
+      (nm_star (reads a) (points a) (entry a) (size a) greedy base next (λ b nx. nm_points a b nx))
+      (nm_app (copies (low - 1) (points a) (entry a) (size a) base e1)
+        (plus (points a) (entry a) (size a) greedy (base + (low - 1) * size a) next)
+        (nm_copies (low - 1) (points a) (entry a) (size a) base e1 (λ b nx. nm_points a b nx))
+        (nm_plus (points a) (entry a) (size a) greedy (base + (low - 1) * size a) next (λ b nx. nm_points a b nx)))
+
+-- The one `Match` of a program is at its end.
+pub match_at_finish : (n : Node) (p : ℕ) → p < length (program n) → get_or (program n) p Match ≡ Match → p ≡ finish n
+match_at_finish n p lt e =
+    let pts = points (Group 0 n) 0 (finish n) in
+    let lp = length_points (Group 0 n) 0 (finish n) in
+    let l = length-append pts [ Match ] in
+    let cases : (p < length pts) ⊎ (length pts ≤ p) = omega in
+    elim cases [
+      | inl lk ↦ absurd (nm_points (Group 0 n) 0 (finish n) p lk (sym (get_or-append pts [ Match ] Match p lk) ∙ e))
+      | inr gk ↦ omega (lp, l, lt)
+    ]
+
+-- ---- From the program to the pattern: what `pike` says of a program becomes a claim about the pattern.
+
+abbrev pub Reached : (prog : List Inst) (text : List ℕ) (r : Option (ℕ × ℕ)) → Type 0
+Reached prog text r = (t e : ℕ) → r ≡ Some (t, e)
+    → (p : ℕ) × (p < length prog) × (get_or prog p Match ≡ Match) × (w : List Bool) × Walk prog text 0 t w p e
+
+abbrev pub Inside : (text : List ℕ) (r : Option (ℕ × ℕ)) → Type 0
+Inside text r = (t e : ℕ) → r ≡ Some (t, e) → (t ≤ e) × (e ≤ length text)
+
+abbrev pub NoneBefore : (prog : List Inst) (text : List ℕ) (r : Option (ℕ × ℕ)) → Type 0
+NoneBefore prog text r = (t e : ℕ) → r ≡ Some (t, e) → (s e2 p : ℕ) → s < t → p < length prog
+    → get_or prog p Match ≡ Match → (w : List Bool) → Walk prog text 0 s w p e2 → ⊥
+
+abbrev pub NoneAt : (prog : List Inst) (text : List ℕ) (r : Option (ℕ × ℕ)) → Type 0
+NoneAt prog text r = r ≡ None → (s e p : ℕ) → s < length text + 1 → p < length prog
+    → get_or prog p Match ≡ Match → (w : List Bool) → Walk prog text 0 s w p e → ⊥
+
+pub find_found : (n : Node) (prog : List Inst) (text : List ℕ) (r : Option (ℕ × ℕ)) → prog ≡ program n
+    → Reached prog text r → Inside text r → (t e : ℕ) → r ≡ Some (t, e)
+    → (t ≤ e) × (e ≤ length text) × Matches n text t e
+find_found n prog text r pe hr hi t e eq =
+    let x = hr t e eq in
+    let lt : x.0 < length (program n) = subst (λ q. x.0 < length q) pe x.1 in
+    let mt : get_or (program n) x.0 Match ≡ Match = subst (λ q. get_or q x.0 Match ≡ Match) pe x.2 in
+    let wk : Walk (program n) text 0 t x.3 x.0 e = subst (λ q. Walk q text 0 t x.3 x.0 e) pe x.4 in
+    let at : x.0 ≡ finish n = match_at_finish n x.0 lt mt in
+    let wf : Walk (program n) text 0 t x.3 (finish n) e = subst (λ q. Walk (program n) text 0 t x.3 q e) at wk in
+    let w = hi t e eq in
+    (w.0, w.1, accept_sound n text t x.3 e wf)
+
+pub find_first : (n : Node) (prog : List Inst) (text : List ℕ) (r : Option (ℕ × ℕ)) → prog ≡ program n
+    → NoneBefore prog text r → (t e : ℕ) → r ≡ Some (t, e) → (s e2 : ℕ) → s < t → Matches n text s e2 → ⊥
+find_first n prog text r pe hf t e eq s e2 lt m =
+    let c = accept_complete n text s e2 m in
+    let back = sym pe in
+    let lp : finish n < length prog = subst (λ q. finish n < length q) back (omega (length_program n)) in
+    let mt : get_or prog (finish n) Match ≡ Match = subst (λ q. get_or q (finish n) Match ≡ Match) back (program_finish n) in
+    let wk : Walk prog text 0 s c.0 (finish n) e2 = subst (λ q. Walk q text 0 s c.0 (finish n) e2) back c.1 in
+    hf t e eq s e2 (finish n) lt lp mt c.0 wk
+
+pub find_none : (n : Node) (prog : List Inst) (text : List ℕ) (r : Option (ℕ × ℕ)) → prog ≡ program n
+    → NoneAt prog text r → r ≡ None → (s e : ℕ) → s ≤ length text → Matches n text s e → ⊥
+find_none n prog text r pe hn eq s e le m =
+    let c = accept_complete n text s e m in
+    let back = sym pe in
+    let lp : finish n < length prog = subst (λ q. finish n < length q) back (omega (length_program n)) in
+    let mt : get_or prog (finish n) Match ≡ Match = subst (λ q. get_or q (finish n) Match ≡ Match) back (program_finish n) in
+    let wk : Walk prog text 0 s c.0 (finish n) e = subst (λ q. Walk q text 0 s c.0 (finish n) e) back c.1 in
+    hn eq s e (finish n) omega lp mt c.0 wk
+
+pub find_steps : (n : Node) (prog : List Inst) (text : List ℕ) (steps : ℕ) → prog ≡ program n
+    → steps ≤ (length text + 1) * length prog → steps ≤ (length text + 1) * (size n + 3)
+find_steps n prog text steps pe h =
+    let l : length prog ≡ size n + 3 = ap length pe ∙ length_program n ∙ omega in
+    subst (λ k. steps ≤ (length text + 1) * k) l h
+
+-- What `compile` gave, when it gave a program.
+pub compiled : (c : Option ℕ) (pr f : List Inst) → Some f ≡ elim c [ None ↦ None | Some _ ↦ Some pr ] → f ≡ pr
+compiled None pr f e = absurd (omega (ap {B = ℕ} (λ o. elim o [ None ↦ 0 | Some _ ↦ 1 ]) e))
+compiled (Some v) pr f e = ap (λ o. elim o [ None ↦ f | Some x ↦ x ]) e

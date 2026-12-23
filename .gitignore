@@ -1,0 +1,10 @@
+/bazel-*
+/MODULE.bazel.lock
+/target/
+/user.bazelrc
+/tests/oracle/target/
+/tests/**/Cargo.lock
+/bench/rust/target/
+/bench/rust/Cargo.lock
+/build/
+/tests/vectors/

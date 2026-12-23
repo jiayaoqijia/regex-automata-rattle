@@ -1,0 +1,207 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the lists of the PikeVM keep when they grow at the end, and the step of a walk that reads nothing.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use None, Option, Some, ⊤
+from Rattle.regex_automata.specs use
+    AtMost, Below, Extends, Follows, Has, In, Marked, MarksBelow, Reached, Sorted, Via, Walk, holds, unset
+from Rattle.regex_automata.specs.Lemmas.Graph use walk_append, walk_mk
+from Rattle.regex_automata.types use Char, Check, Inst, Match, Save, Split
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+from native.Bool use eqb
+from native.List use
+    get_elem?, get_or, get_or-append, get_or-append_right, get_or-eq_default, get_or-set-ne, get_or-set_same, length,
+    length-append, length-set, set, set_of_length-le, take, take-length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One more at the end
+
+pub len_snoc : (xs : List ℕ) (v : ℕ) → length (xs ++ [ v ]) ≡ suc (length xs)
+len_snoc xs v = length-append xs [ v ] ∙ omega
+
+pub get_old : (xs : List ℕ) (v z : ℕ) → z < length xs → get_or (xs ++ [ v ]) z 0 ≡ get_or xs z 0
+get_old xs v z lt = get_or-append xs [ v ] 0 z lt
+
+pub get_new : (xs : List ℕ) (v z : ℕ) → z ≡ length xs → get_or (xs ++ [ v ]) z 0 ≡ v
+get_new xs v z e =
+    let k : z - length xs ≡ 0 = omega in
+    get_or-append_right xs [ v ] 0 z omega ∙ ap (λ i. get_or [ v ] i 0) k
+
+pub snoc_cases : (xs : List ℕ) (v z : ℕ) → z < length (xs ++ [ v ]) → (z < length xs) ⊎ (z ≡ length xs)
+snoc_cases xs v z lt = let l = len_snoc xs v in omega
+
+pub in_last : (rest : List ℕ) (p y : ℕ) → In (rest ++ [ p ]) y → In rest y ⊎ (y ≡ p)
+in_last rest p y h =
+    elim (snoc_cases rest p h.0 h.1) [
+      | inl lt ↦ inr' lt
+      | inr e ↦ inr (sym h.2 ∙ get_new rest p h.0 e)
+    ]
+  where
+    inr' : h.0 < length rest → In rest y ⊎ (y ≡ p)
+    inr' lt = inl (h.0, lt, sym (get_old rest p h.0 lt) ∙ h.2)
+
+pub in_app_l : (xs ys : List ℕ) (y : ℕ) → In xs y → In (xs ++ ys) y
+in_app_l xs ys y h = let l = length-append xs ys in (h.0, omega, get_or-append xs ys 0 h.0 h.1 ∙ h.2)
+
+pub in_app_r : (xs ys : List ℕ) (y : ℕ) → In ys y → In (xs ++ ys) y
+in_app_r xs ys y h =
+    let l = length-append xs ys in
+    let k : (length xs + h.0) - length xs ≡ h.0 = omega in
+    (length xs + h.0, omega,
+      get_or-append_right xs ys 0 (length xs + h.0) omega ∙ ap (λ i. get_or ys i 0) k ∙ h.2)
+
+pub has_app : (pcs starts : List ℕ) (p t y s : ℕ) → length starts ≡ length pcs → Has pcs starts y s
+    → Has (pcs ++ [ p ]) (starts ++ [ t ]) y s
+has_app pcs starts p t y s e h =
+    let l = len_snoc pcs p in
+    let lt : h.0 < length starts = omega in
+    (h.0, omega, get_old pcs p h.0 h.1 ∙ h.2, rw (get_old starts t h.0 lt) h.3)
+
+pub has_last : (pcs starts : List ℕ) (p t : ℕ) → length starts ≡ length pcs → Has (pcs ++ [ p ]) (starts ++ [ t ]) p t
+has_last pcs starts p t e =
+    let l = len_snoc pcs p in
+    (length pcs, omega, get_new pcs p (length pcs) refl, rw (get_new starts t (length pcs) (sym e)) omega)
+
+pub extends_push : (a xs : List ℕ) (v : ℕ) → Extends a xs → Extends a (xs ++ [ v ])
+extends_push a xs v h =
+    let l = len_snoc xs v in
+    (omega, λ z lt. get_old xs v z omega ∙ h.1 z lt)
+
+pub sorted_push : (xs : List ℕ) (t : ℕ) → Sorted xs → AtMost xs t → Sorted (xs ++ [ t ])
+sorted_push xs t s m x y le lt =
+    elim (snoc_cases xs t y lt) [
+      | inl ly ↦ rw (get_old xs t x omega, get_old xs t y ly) (s x y le ly)
+      | inr ey ↦ rw (get_new xs t y ey) (last x)
+    ]
+  where
+    last : (x : ℕ) → get_or (xs ++ [ t ]) x 0 ≤ t
+    last x =
+      let cases : (x < length xs) ⊎ (length xs ≤ x) = omega in
+      elim cases [
+        | inl lx ↦ rw (get_old xs t x lx) (m x lx)
+        | inr gx ↦ let d = get_or-eq_default (xs ++ [ t ]) 0 {n = x} in
+          let g : x ≡ length xs ⊎ (suc (length xs) ≤ x) = omega in
+          elim g [
+            | inl ex ↦ rw (get_new xs t x ex) omega
+            | inr bx ↦ rw (d (rw (len_snoc xs t) bx)) omega
+          ]
+      ]
+
+pub atmost_push : (xs : List ℕ) (t : ℕ) → AtMost xs t → AtMost (xs ++ [ t ]) t
+atmost_push xs t m x lt =
+    elim (snoc_cases xs t x lt) [
+      | inl lx ↦ rw (get_old xs t x lx) (m x lx)
+      | inr ex ↦ rw (get_new xs t x ex) omega
+    ]
+
+pub below_push : (xs : List ℕ) (n p : ℕ) → Below xs n → p < n → Below (xs ++ [ p ]) n
+below_push xs n p b lp x lt =
+    elim (snoc_cases xs p x lt) [
+      | inl lx ↦ rw (get_old xs p x lx) (b x lx)
+      | inr ex ↦ rw (get_new xs p x ex) lp
+    ]
+
+pub reached_push : (prog : List Inst) (text pcs starts : List ℕ) (at p t : ℕ) → Reached prog text pcs starts at
+    → length starts ≡ length pcs → ((w : List Bool) × Walk prog text 0 t w p at)
+    → Reached prog text (pcs ++ [ p ]) (starts ++ [ t ]) at
+reached_push prog text pcs starts at p t r e h x lt =
+    elim (snoc_cases pcs p x lt) [
+      | inl lx ↦ rw (get_old pcs p x lx, get_old starts t x (omega (e, lx))) (r x lx)
+      | inr ex ↦ rw (get_new pcs p x ex, get_new starts t x (ex ∙ sym e)) h
+    ]
+
+-- ---- Marks
+
+pub get_set_either : (l : List ℕ) (p q v : ℕ) → (get_or (set l p v) q 0 ≡ v) ⊎ (get_or (set l p v) q 0 ≡ get_or l q 0)
+get_set_either l p q v =
+    let cases : (p < q) ⊎ (p ≡ q) ⊎ (q < p) = omega in
+    elim cases [
+      | inl lt ↦ inr (get_or-set-ne l p q v 0 (λ e. absurd omega))
+      | inr (inl e) ↦
+        let s : (p < length l) ⊎ (length l ≤ p) = omega in
+        elim s [
+          | inl lp ↦ inl (rw (sym e) (get_or-set_same l p v 0 lp))
+          | inr gp ↦ inr (ap (λ m. get_or m q 0) (set_of_length-le l p v gp))
+        ]
+      | inr (inr gt) ↦ inr (get_or-set-ne l p q v 0 (λ e. absurd omega))
+    ]
+
+pub below_set : (marks : List ℕ) (p v : ℕ) → MarksBelow marks v → MarksBelow (set marks p v) v
+below_set marks p v b q =
+    elim (get_set_either marks p q v) [
+      | inl e ↦ rw e omega
+      | inr e ↦ rw e (b q)
+    ]
+
+pub marked_push : (marks pcs : List ℕ) (v p : ℕ) → Marked marks pcs v → p < length marks → get_or marks p 0 ≢ v
+    → Marked (set marks p v) (pcs ++ [ p ]) v
+marked_push marks pcs v p m lp ne q lq =
+    let lq' : q < length marks = rw (sym (length-set marks p v)) lq in
+    let cases : (p < q) ⊎ (p ≡ q) ⊎ (q < p) = omega in
+    elim cases [
+      | inl lt ↦ other (get_or-set-ne marks p q v 0 (λ e. absurd omega)) (λ e. absurd omega)
+      | inr (inl e) ↦
+        let same : get_or (set marks p v) q 0 ≡ v = rw (sym e) (get_or-set_same marks p v 0 lp) in
+        (λ _. (length pcs, omega (len_snoc pcs p), get_new pcs p (length pcs) refl ∙ e), λ _. same)
+      | inr (inr gt) ↦ other (get_or-set-ne marks p q v 0 (λ e. absurd omega)) (λ e. absurd omega)
+    ]
+  where
+    other : get_or (set marks p v) q 0 ≡ get_or marks q 0 → (q ≡ p → ⊥)
+        → ((get_or (set marks p v) q 0 ≡ v) → In (pcs ++ [ p ]) q) × (In (pcs ++ [ p ]) q → get_or (set marks p v) q 0 ≡ v)
+    other g qp =
+      let lq' : q < length marks = rw (sym (length-set marks p v)) lq in
+      (λ e. in_app_l pcs [ p ] q ((m q lq').0 (sym g ∙ e)),
+       λ i. g ∙ elim (in_last pcs p q i) [
+         | inl i' ↦ (m q lq').1 i'
+         | inr e ↦ absurd (qp e)
+       ])
+
+pub unset_set : (marks : List ℕ) (p v : ℕ) → p < length marks → get_or marks p 0 ≢ v
+    → suc (unset (set marks p v) v) ≡ unset marks v
+unfolding set get_or
+unset_set [] p v lt ne = absurd omega
+unset_set (x ∷ r) zero v lt ne =
+    let a : eqb v v ≡ true = grind in
+    let b : eqb x v ≡ false = grind in
+    rw (a, b) refl
+unset_set (x ∷ r) (suc p) v lt ne = go (eqb x v) (unset_set r p v omega ne)
+  where
+    go : (b : Bool) → suc (unset (set r p v) v) ≡ unset r v
+        → suc (cond b (unset (set r p v) v) (suc (unset (set r p v) v))) ≡ cond b (unset r v) (suc (unset r v))
+    go true ih = ih
+    go false ih = ap suc ih
+
+-- ---- The stack
+
+pub take_all : (xs : List ℕ) (n : ℕ) → n ≡ length xs → take n xs ≡ xs
+take_all xs n e = ap (λ k. take k xs) e ∙ take-length xs
+
+pub pop_split : (xs : List ℕ) (p : ℕ) → get_elem? xs (length xs - 1) ≡ Some p → xs ≡ take (length xs - 1) xs ++ [ p ]
+pop_split [] p e = absurd (subst (λ o. elim o [ None ↦ ⊤ | Some _ ↦ ⊥ ]) e tt)
+pop_split (x ∷ r) p e =
+    let n = length (x ∷ r) - 1 in
+    let k : n + 1 ≡ length (x ∷ r) = omega in
+    sym (take_all (x ∷ r) (n + 1) k) ∙ take_next (x ∷ r) n e
+
+-- ---- A step that reads nothing
+
+pub walk_follow : (prog : List Inst) (text : List ℕ) (s at p y : ℕ) (w : List Bool) → Walk prog text 0 s w p at
+    → Follows text (get_or prog p Match) at y → (w' : List Bool) × Walk prog text 0 s w' y at
+walk_follow prog text s at p y w h f =
+    let step = go (get_or prog p Match) refl f in
+    (w ++ (step.0 ∷ []), walk_append prog text 0 s w p at (step.0 ∷ []) y at h step.1)
+  where
+    go : (x : Inst) → get_or prog p Match ≡ x → Follows text x at y → (m : Bool) × Walk prog text p at (m ∷ []) y at
+    go (Char r nx) e f = absurd f
+    go (Check kind nx) e f = (true, walk_mk prog text p (Check kind nx) at true [] y at e (f.0, (sym f.1, refl)))
+    go (Split a b) e f = elim f [
+      | inl ea ↦ (true, walk_mk prog text p (Split a b) at true [] y at e (sym ea, refl))
+      | inr eb ↦ (false, walk_mk prog text p (Split a b) at false [] y at e (sym eb, refl))
+    ]
+    go (Save g nx) e f = (true, walk_mk prog text p (Save g nx) at true [] y at e (sym f, refl))
+    go Match e f = absurd f

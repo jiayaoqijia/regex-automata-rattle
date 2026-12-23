@@ -1,0 +1,24 @@
+# The same benchmark, with the Rust crates: `regex` (its meta engine), and the PikeVM of `regex-automata`.
+[package]
+name = "bench-rust"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+default-run = "meta"
+
+[dependencies]
+regex = "=1.13.2"
+regex-automata = "=0.4.19"
+
+[[bin]]
+name = "meta"
+path = "src/main.rs"
+
+[[bin]]
+name = "pikevm"
+path = "src/bin/pikevm.rs"
+
+[profile.release]
+lto = true
+codegen-units = 1

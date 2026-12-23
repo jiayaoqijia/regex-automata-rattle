@@ -1,0 +1,297 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What `checked`, `passes` and `min_code` say of a node and its parts.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use None, Option, Some, ⊤
+from Rattle.regex_automata.specs use
+    at, before, eqb_bool, in_ranges, chain, copies, split, capped, checked, copies_entry, entry, limit, min_code, min_len, passes, reads, size, chain_entry
+from Rattle.regex_automata.types use Alt, Cat, Class, Empty, Group, Inst, Look, Node, Repeat
+from native.Nat use suc-mul
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, get_or, length
+from std.Bool use Bool, beq, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub no_none : (y : ℕ) → None ≡ Some y → ⊥
+no_none y e = subst (λ o. elim o [ None ↦ ⊤ | Some _ ↦ ⊥ ]) e tt
+
+pub some_inj : (x y : ℕ) → Some x ≡ Some y → x ≡ y
+some_inj x y e = ap (λ o. elim o [ None ↦ x | Some v ↦ v ]) e
+
+pub bind_some : (u : Option ℕ) (f : ℕ → Option ℕ) (y : ℕ) → elim u [ None ↦ None | Some x ↦ f x ] ≡ Some y
+    → (x : ℕ) × (u ≡ Some x) × (f x ≡ Some y)
+bind_some None f y e = absurd (no_none y e)
+bind_some (Some x) f y e = (x, refl, e)
+
+pub capped_some : (v x : ℕ) → capped v ≡ Some x → (v ≡ x) × (x ≤ limit)
+capped_some v x e = go (leb v limit) refl
+  where
+    go : (b : Bool) → leb v limit ≡ b → (v ≡ x) × (x ≤ limit)
+    go true lb = let s : Some v ≡ Some x = rw lb at e in (some_inj v x s, rw (sym (some_inj v x s)) (grind lb))
+    go false lb = let s : None ≡ Some x = rw lb at e in absurd (no_none x s)
+
+-- The parts of a checked node are checked, and a checked node has its size.
+pub checked_size : (n : Node) (x : ℕ) → checked n ≡ Some x → (x ≡ size n) × (x ≤ limit)
+checked_size Empty x e = (sym (some_inj 0 x e), omega (some_inj 0 x e))
+checked_size (Class rs) x e = (sym (some_inj 1 x e), omega (some_inj 1 x e))
+checked_size (Look kind) x e = (sym (some_inj 1 x e), omega (some_inj 1 x e))
+checked_size (Cat a b) x e =
+    let p = bind_some (checked a) (λ xa. elim (checked b) [ None ↦ None | Some xb ↦ capped (xa + xb) ]) x e in
+    let q = bind_some (checked b) (λ xb. capped (p.0 + xb)) x p.2 in
+    let c = capped_some (p.0 + q.0) x q.2 in
+    let sa = checked_size a p.0 p.1 in
+    let sb = checked_size b q.0 q.1 in
+    (omega (sa.0, sb.0, c.0), c.1)
+checked_size (Alt a b) x e =
+    let p = bind_some (checked a) (λ xa. elim (checked b) [ None ↦ None | Some xb ↦ capped (suc (xa + xb)) ]) x e in
+    let q = bind_some (checked b) (λ xb. capped (suc (p.0 + xb))) x p.2 in
+    let c = capped_some (suc (p.0 + q.0)) x q.2 in
+    let sa = checked_size a p.0 p.1 in
+    let sb = checked_size b q.0 q.1 in
+    (omega (sa.0, sb.0, c.0), c.1)
+checked_size (Group g a) x e =
+    let p = bind_some (checked a) (λ xa. capped (suc (suc xa))) x e in
+    let c = capped_some (suc (suc p.0)) x p.2 in
+    let sa = checked_size a p.0 p.1 in
+    (omega (sa.0, c.0), c.1)
+checked_size (Repeat low high g a) x e =
+    let body : ℕ → Option ℕ = λ xa. capped (elim high [
+      | Some top ↦ low * xa + (top - low) * suc xa
+      | None ↦ cond (eqb low 0) (cond (reads a) (suc xa) (suc (suc xa))) (low * xa + 1)
+    ]) in
+    let p = bind_some (checked a) body x e in
+    let sa = checked_size a p.0 p.1 in
+    let q : body (size a) ≡ Some x = subst (λ t. body t ≡ Some x) sa.0 p.2 in
+    let c = capped_some (size (Repeat low high g a)) x q in
+    (sym c.0, c.1)
+
+pub checked_part : (n : Node) (x : ℕ) → checked n ≡ Some x → checked n ≡ Some (size n)
+checked_part n x e = e ∙ ap Some (checked_size n x e).0
+
+pub checked_le : (n : Node) → checked n ≡ Some (size n) → size n ≤ limit
+checked_le n e = (checked_size n (size n) e).1
+
+pub checked_cat_a : (a b : Node) → checked (Cat a b) ≡ Some (size (Cat a b)) → checked a ≡ Some (size a)
+checked_cat_a a b e =
+    let p = bind_some (checked a) (λ xa. elim (checked b) [ None ↦ None | Some xb ↦ capped (xa + xb) ]) (size (Cat a b)) e in
+    checked_part a p.0 p.1
+
+pub checked_cat_b : (a b : Node) → checked (Cat a b) ≡ Some (size (Cat a b)) → checked b ≡ Some (size b)
+checked_cat_b a b e =
+    let p = bind_some (checked a) (λ xa. elim (checked b) [ None ↦ None | Some xb ↦ capped (xa + xb) ]) (size (Cat a b)) e in
+    let q = bind_some (checked b) (λ xb. capped (p.0 + xb)) (size (Cat a b)) p.2 in
+    checked_part b q.0 q.1
+
+pub checked_alt_a : (a b : Node) → checked (Alt a b) ≡ Some (size (Alt a b)) → checked a ≡ Some (size a)
+checked_alt_a a b e =
+    let p = bind_some (checked a) (λ xa. elim (checked b) [ None ↦ None | Some xb ↦ capped (suc (xa + xb)) ])
+      (size (Alt a b)) e in
+    checked_part a p.0 p.1
+
+pub checked_alt_b : (a b : Node) → checked (Alt a b) ≡ Some (size (Alt a b)) → checked b ≡ Some (size b)
+checked_alt_b a b e =
+    let p = bind_some (checked a) (λ xa. elim (checked b) [ None ↦ None | Some xb ↦ capped (suc (xa + xb)) ])
+      (size (Alt a b)) e in
+    let q = bind_some (checked b) (λ xb. capped (suc (p.0 + xb))) (size (Alt a b)) p.2 in
+    checked_part b q.0 q.1
+
+pub checked_group : (g : ℕ) (a : Node) → checked (Group g a) ≡ Some (size (Group g a)) → checked a ≡ Some (size a)
+checked_group g a e =
+    let p = bind_some (checked a) (λ xa. capped (suc (suc xa))) (size (Group g a)) e in
+    checked_part a p.0 p.1
+
+pub checked_repeat : (low : ℕ) (high : Option ℕ) (g : Bool) (a : Node)
+    → checked (Repeat low high g a) ≡ Some (size (Repeat low high g a)) → checked a ≡ Some (size a)
+checked_repeat low high g a e =
+    let body : ℕ → Option ℕ = λ xa. capped (elim high [
+      | Some top ↦ low * xa + (top - low) * suc xa
+      | None ↦ cond (eqb low 0) (cond (reads a) (suc xa) (suc (suc xa))) (low * xa + 1)
+    ]) in
+    let p = bind_some (checked a) body (size (Repeat low high g a)) e in
+    checked_part a p.0 p.1
+
+-- ---- Entries
+
+pub false_true : false ≡ true → ⊥
+false_true e = subst (λ b. cond b ⊥ ⊤) e tt
+
+pub and_l : (x y : Bool) → (x && y) ≡ true → x ≡ true
+and_l true y e = refl
+and_l false y e = e
+
+pub and_r : (x y : Bool) → (x && y) ≡ true → y ≡ true
+and_r true y e = e
+and_r false y e = absurd (false_true e)
+
+pub chain_entry_zero : (d b n : ℕ) → d ≡ 0 → chain_entry d b n ≡ n
+chain_entry_zero zero b n e = refl
+chain_entry_zero (suc d) b n e = absurd omega
+
+pub chain_entry_pos : (d b n : ℕ) → (d ≡ 0 → ⊥) → chain_entry d b n ≡ b
+chain_entry_pos zero b n e = absurd (e refl)
+chain_entry_pos (suc d) b n e = refl
+
+pub copies_zero : (k : ℕ) (ea : ℕ → ℕ → ℕ) (sa b n : ℕ) → k ≡ 0 → copies_entry k ea sa b n ≡ n
+copies_zero zero ea sa b n e = refl
+copies_zero (suc k) ea sa b n e = absurd omega
+
+pub copies_pass : (k : ℕ) (ea : ℕ → ℕ → ℕ) (sa : ℕ) → ((b n : ℕ) → ea b n ≡ n) → (b n : ℕ) → copies_entry k ea sa b n ≡ n
+copies_pass zero ea sa p b n = refl
+copies_pass (suc k) ea sa p b n = p b (copies_entry k ea sa (b + sa) n) ∙ copies_pass k ea sa p (b + sa) n
+
+pub copies_free : (k : ℕ) (ea : ℕ → ℕ → ℕ) (sa : ℕ) → ((b x y : ℕ) → ea b x ≡ ea b y) → (b n : ℕ) → (k ≡ 0 → ⊥)
+    → copies_entry k ea sa b n ≡ ea b 0
+copies_free zero ea sa f b n e = absurd (e refl)
+copies_free (suc k) ea sa f b n e = f b (copies_entry k ea sa (b + sa) n) 0
+
+pub or_cases : (x y : Bool) → (x || y) ≡ true → (x ≡ true) ⊎ (y ≡ true)
+or_cases true y e = inl refl
+or_cases false y e = inr e
+
+pub entry_pass : (n : Node) (base next : ℕ) → passes n ≡ true → entry n base next ≡ next
+entry_pass Empty base next e = refl
+entry_pass (Class rs) base next e = absurd (false_true e)
+entry_pass (Look k) base next e = absurd (false_true e)
+entry_pass (Cat a b) base next e =
+    entry_pass a base (entry b (base + size a) next) (and_l (passes a) (passes b) e)
+      ∙ entry_pass b (base + size a) next (and_r (passes a) (passes b) e)
+entry_pass (Alt a b) base next e = absurd (false_true e)
+entry_pass (Group g a) base next e = absurd (false_true e)
+entry_pass (Repeat low (Some top) g a) base next e =
+    let d0 : top - low ≡ 0 = grind (and_r (eqb low 0 || passes a) (eqb (top - low) 0) e) in
+    let ce = chain_entry_zero (top - low) (base + low * size a) next d0 in
+    let into = ap (λ t. copies_entry low (entry a) (size a) base t) ce in
+    into ∙ elim (or_cases (eqb low 0) (passes a) (and_l (eqb low 0 || passes a) (eqb (top - low) 0) e)) [
+      | inl z ↦ copies_zero low (entry a) (size a) base next (grind z)
+      | inr pa ↦ copies_pass low (entry a) (size a) (λ b n. entry_pass a b n pa) base next
+    ]
+entry_pass (Repeat low None g a) base next e = absurd (false_true e)
+
+pub not_and : (x y : Bool) → (x && y) ≡ false → (x ≡ false) ⊎ ((x ≡ true) × (y ≡ false))
+not_and true y e = inr (refl, e)
+not_and false y e = inl refl
+
+pub not_or : (x y : Bool) → (x || y) ≡ false → (x ≡ false) × (y ≡ false)
+not_or true y e = absurd (false_true (sym e))
+not_or false y e = (refl, e)
+
+-- A node that has points is entered at one of them, whatever follows.
+pub entry_free : (n : Node) (base x y : ℕ) → passes n ≡ false → entry n base x ≡ entry n base y
+entry_free Empty base x y e = absurd (false_true (sym e))
+entry_free (Class rs) base x y e = refl
+entry_free (Look k) base x y e = refl
+entry_free (Cat a b) base x y e =
+    elim (not_and (passes a) (passes b) e) [
+      | inl na ↦ entry_free a base (entry b (base + size a) x) (entry b (base + size a) y) na
+      | inr both ↦
+        entry_pass a base (entry b (base + size a) x) both.0
+          ∙ entry_free b (base + size a) x y both.1
+          ∙ sym (entry_pass a base (entry b (base + size a) y) both.0)
+    ]
+entry_free (Alt a b) base x y e = refl
+entry_free (Group g a) base x y e = refl
+entry_free (Repeat low (Some top) g a) base x y e =
+    let bc = base + low * size a in
+    elim (not_and (eqb low 0 || passes a) (eqb (top - low) 0) e) [
+      | inl no_pass ↦
+        let parts = not_or (eqb low 0) (passes a) no_pass in
+        let nz : low ≡ 0 → ⊥ = λ z. false_true (sym parts.0 ∙ grind z) in
+        copies_free low (entry a) (size a) (λ b u v. entry_free a b u v parts.1) base (chain_entry (top - low) bc x) nz
+          ∙ sym (copies_free low (entry a) (size a) (λ b u v. entry_free a b u v parts.1) base (chain_entry (top - low) bc y) nz)
+      | inr both ↦
+        let dz : top - low ≡ 0 → ⊥ = λ z. false_true (sym both.1 ∙ grind z) in
+        ap (λ t. copies_entry low (entry a) (size a) base t)
+          (chain_entry_pos (top - low) bc x dz ∙ sym (chain_entry_pos (top - low) bc y dz))
+    ]
+entry_free (Repeat low None g a) base x y e = refl
+
+-- What the code's `copies_entry` gives.
+pub copies_entry_code : (k : ℕ) (a : Node) (b n : ℕ)
+    → copies_entry k (entry a) (size a) b n ≡ cond (eqb k 0 || passes a) n (entry a b 0)
+copies_entry_code k a b n = go (eqb k 0) refl (passes a) refl
+  where
+    go : (z : Bool) → eqb k 0 ≡ z → (pa : Bool) → passes a ≡ pa
+        → copies_entry k (entry a) (size a) b n ≡ cond (z || pa) n (entry a b 0)
+    go true ez pa ep = copies_zero k (entry a) (size a) b n (grind ez)
+    go false ez true ep = copies_pass k (entry a) (size a) (λ u v. entry_pass a u v ep) b n
+    go false ez false ep =
+        copies_free k (entry a) (size a) (λ u v w. entry_free a u v w ep) b n (λ z. false_true (sym ez ∙ grind z))
+
+pub chain_entry_code : (d b n : ℕ) → chain_entry d b n ≡ cond (eqb d 0) n b
+chain_entry_code zero b n = refl
+chain_entry_code (suc d) b n = let f : eqb (suc d) 0 ≡ false = grind in rw f refl
+
+-- ---- One step of the loops that write repetitions
+
+pub copies_step : (m : ℕ) (pa : ℕ → ℕ → List Inst) (ea : ℕ → ℕ → ℕ) (sa b n : ℕ) → 0 < m
+    → copies m pa ea sa b n ≡ pa b (copies_entry (m - 1) ea sa (b + sa) n) ++ copies (m - 1) pa ea sa (b + sa) n
+copies_step zero pa ea sa b n lt = absurd omega
+copies_step (suc m) pa ea sa b n lt =
+    let e : suc m - 1 ≡ m = omega in
+    rw e refl
+
+pub chain_step : (m : ℕ) (pa : ℕ → ℕ → List Inst) (ea : ℕ → ℕ → ℕ) (sa : ℕ) (g : Bool) (b n : ℕ) → 0 < m
+    → chain m pa ea sa g b n
+      ≡ split g (ea (suc b) (chain_entry (m - 1) (suc (b + sa)) n)) n
+        ∷ (pa (suc b) (chain_entry (m - 1) (suc (b + sa)) n) ++ chain (m - 1) pa ea sa g (suc (b + sa)) n)
+chain_step zero pa ea sa g b n lt = absurd omega
+chain_step (suc m) pa ea sa g b n lt =
+    let e : suc m - 1 ≡ m = omega in
+    rw e refl
+
+pub step_room : (b s m : ℕ) → 0 < m → b + s + (m - 1) * s ≡ b + m * s
+step_room b s zero lt = absurd omega
+step_room b s (suc m) lt =
+    let e : suc m - 1 ≡ m = omega in
+    rw e (omega (suc-mul m s))
+
+-- ---- Ranges
+
+pub in_ranges_drop : (xs : List ℕ) (k c : ℕ) → suc k < length xs
+    → in_ranges (drop k xs) c ≡ ((leb (get_or xs k 0) c && leb c (get_or xs (suc k) 0)) || in_ranges (drop (suc (suc k)) xs) c)
+in_ranges_drop [] k c lt = absurd omega
+in_ranges_drop (x ∷ []) k c lt = absurd omega
+in_ranges_drop (x ∷ y ∷ rest) zero c lt = refl
+in_ranges_drop (x ∷ y ∷ rest) (suc k) c lt = in_ranges_drop (y ∷ rest) k c omega
+
+pub in_ranges_end : (xs : List ℕ) (k c : ℕ) → length xs ≤ suc k → in_ranges (drop k xs) c ≡ false
+in_ranges_end [] zero c le = refl
+in_ranges_end [] (suc k) c le = refl
+in_ranges_end (x ∷ []) zero c le = refl
+in_ranges_end (x ∷ []) (suc k) c le = in_ranges_end [] k c omega
+in_ranges_end (x ∷ y ∷ rest) zero c le = absurd omega
+in_ranges_end (x ∷ y ∷ rest) (suc k) c le = in_ranges_end (y ∷ rest) k c omega
+
+pub elem_get : (xs : List ℕ) (k v : ℕ) → get_elem? xs k ≡ Some v → get_or xs k 0 ≡ v
+elem_get [] k v e = absurd (no_none v e)
+elem_get (x ∷ xs) zero v e = some_inj x v e
+elem_get (x ∷ xs) (suc k) v e = elem_get xs k v e
+
+pub elem_get_bool : (xs : List Bool) (k : ℕ) (v : Bool) → get_elem? xs k ≡ Some v → get_or xs k false ≡ v
+elem_get_bool [] k v e = absurd (subst (λ o. elim o [ None ↦ ⊤ | Some _ ↦ ⊥ ]) e tt)
+elem_get_bool (x ∷ xs) zero v e = ap (λ o. elim o [ None ↦ x | Some w ↦ w ]) e
+elem_get_bool (x ∷ xs) (suc k) v e = elem_get_bool xs k v e
+
+pub before_pos : (text : List ℕ) (i : ℕ) → 0 < i → before text i ≡ Some (get_or text (i - 1) 0)
+before_pos text zero lt = absurd omega
+before_pos text (suc i) lt = let e : suc i - 1 ≡ i = omega in rw e refl
+
+pub before_zero : (text : List ℕ) (i : ℕ) → i ≤ 0 → before text i ≡ None
+before_zero text zero le = refl
+before_zero text (suc i) le = absurd omega
+
+pub at_in : (text : List ℕ) (i : ℕ) → i < length text → at text i ≡ Some (get_or text i 0)
+at_in text i lt = let t : ltb i (length text) ≡ true = grind in rw t refl
+
+pub at_out : (text : List ℕ) (i : ℕ) → length text ≤ i → at text i ≡ None
+at_out text i le = let t : ltb i (length text) ≡ false = grind in rw t refl
+
+pub beq_is : (x y : Bool) → beq x y ≡ eqb_bool x y
+beq_is true true = refl
+beq_is true false = refl
+beq_is false true = refl
+beq_is false false = refl

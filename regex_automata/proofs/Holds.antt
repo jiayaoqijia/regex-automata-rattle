@@ -1,0 +1,56 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use Some, ThisTarget, inl, inr, ◌≡◌
+mod Holds ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌
+from Rattle.regex_automata.crate.needs use holds-returns-goal
+from Rattle.regex_automata.crate.proofs.Sizes use at_in, at_out, before_pos, before_zero, beq_is, elem_get, elem_get_bool
+from Rattle.regex_automata.specs use at, before
+from std.Bool use Bool, beq, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Path use ap, sym, ◌∙◌
+
+pub holds-returns {𝓁} : holds-returns-goal {𝓁}
+holds-returns known =
+    let text = known.args.text.now in
+    let i = known.args.at in
+    let b_eq : known.if-at-gt0.b ≡ before text i =
+      elim known.if-at-gt0.branch [
+        | inl way ↦
+          way.b-is ∙ ap Some (sym (elem_get text (i - 1) way.element-text.value way.element-text.is))
+            ∙ sym (before_pos text i way.if-at-gt0.is)
+        | inr way ↦ way.b-is ∙ sym (before_zero text i way.if-at-gt0.is)
+      ] in
+    let a_eq : known.if-at-len.a ≡ at text i =
+      elim known.if-at-len.branch [
+        | inl way ↦
+          way.a-is ∙ ap Some (sym (elem_get text i way.element-text.value way.element-text.is))
+            ∙ sym (at_in text i (grind (way.if-at-len.is, known.len.ensures.value)))
+        | inr way ↦ way.a-is ∙ sym (at_out text i (grind (way.if-at-len.is, known.len.ensures.value)))
+      ] in
+    elim known.if-k-lt18.branch [
+      | inl way ↦
+        let wa = known.is_ascii_word_at-wa.result in
+        let wa2 = known.is_ascii_word_at-wa2.result in
+        let wu = known.is_word_at-wu.result in
+        let wu2 = known.is_word_at-wu2.result in
+        let st = known.start.result in
+        let en = known.end.result in
+        let lb = known.is_lf-lf_b.result in
+        let la = known.is_lf-lf_a.result in
+        let cb = known.is_cr-cr_b.result in
+        let ca = known.is_cr-cr_a.result in
+        let table : List Bool = [
+          st, en, st || lb, en || la, (st || lb) || (cb && not la), (en || ca) || (la && not cb),
+          not (beq wa wa2), beq wa wa2, not (beq wu wu2), beq wu wu2,
+          not wa && wa2, wa && not wa2, not wu && wu2, wu && not wu2, not wa, not wa2, not wu, not wu2
+        ] in
+        grind (way.value-is, elem_get_bool table known.k.result way.element-table.value way.element-table.is, known.k.is, b_eq, a_eq, known.start.is,
+          known.end.is, known.len-2.ensures.value, known.is_ascii_word_at-wa.ensures.value,
+          known.is_ascii_word_at-wa2.ensures.value, known.is_word_at-wu.ensures.value, known.is_word_at-wu2.ensures.value,
+          known.is_lf-lf_b.ensures.value, known.is_lf-lf_a.ensures.value, known.is_cr-cr_b.ensures.value,
+          known.is_cr-cr_a.ensures.value, beq_is wa wa2, beq_is wu wu2)
+      | inr way ↦ grind (way.value-is, way.if-k-lt18.is, known.k.is)
+    ]

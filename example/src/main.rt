@@ -1,0 +1,70 @@
+// Copyright 2026 The regex-automata-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Finds error codes such as `E7` in log lines, with a proof that a line has one exactly if `E` and a digit stand
+//! next to each other in it. Then runs a pattern from text, which the parser reads.
+
+#![targets("x86_64-linux")]
+
+use regex_automata::{is_match_chars, Node, Regex};
+
+ghost { from native.List use get_or };
+ghost { from Rattle.regex_automata.types use Cat, Class };
+
+/// The pattern `E[0-9]`, built as a tree: the parser, which is only tested, isn't needed for it.
+#[never_panics]
+fn code_pattern() -> Node
+    ensures { result ≡ Cat (Class [ 69, 69 ]) (Class [ 48, 57 ]) }
+{
+    let mut e: Vec<u32> = Vec::new();
+    e.push(69);
+    e.push(69);
+    let mut digit: Vec<u32> = Vec::new();
+    digit.push(48);
+    digit.push(57);
+    Node::Cat(Box::new(Node::Class(e)), Box::new(Node::Class(digit)))
+}
+
+/// Whether the line, as characters, has an error code.
+#[never_panics]
+pub fn has_code(line: &[u32]) -> bool
+    ensures {
+        (result ≡ true)
+          ↔ ((i : ℕ) × (i + 1 < length line.now) × (get_or line.now i 0 ≡ 69)
+              × (48 ≤ get_or line.now (i + 1) 0) × (get_or line.now (i + 1) 0 ≤ 57))
+    }
+{
+    let pattern = code_pattern();
+    match is_match_chars(&pattern, line) {
+        Some(found) => found,
+        None => false,
+    }
+}
+
+fn chars(text: &str) -> Vec<u32> {
+    let mut out: Vec<u32> = Vec::new();
+    for c in text.chars() {
+        out.push(c as u32);
+    }
+    out
+}
+
+#[unconfined]
+fn main() {
+    let lines = ["disk full: E7 at 12:00", "all good", "E", "code 3E"];
+    for line in lines.iter() {
+        println!("{:<24} has a code: {}", line, has_code(&chars(line)));
+    }
+    let re = match Regex::new(r"(?P<key>\w+)=(?P<value>[^,]*)") {
+        Ok(re) => re,
+        Err(_) => return,
+    };
+    let text = "user=ana,lang=gl,empty=";
+    for caps in re.captures_iter(text) {
+        if let (Some(k), Some(v)) = (caps.get(1), caps.get(2)) {
+            if let (Some(key), Some(value)) = (text.get(k.start()..k.end()), text.get(v.start()..v.end())) {
+                println!("{} -> {:?}", key, value);
+            }
+        }
+    }
+}

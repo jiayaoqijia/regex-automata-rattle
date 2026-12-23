@@ -1,0 +1,15 @@
+{
+  "name": "regex-automata-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use regex-automata-rattle, regular expressions for Rattle with the syntax and leftmost-first matches of Rust's regex crate: a PikeVM proved to find a match exactly if the pattern matches, with the leftmost start and in linear time.",
+  "plugins": [
+    {
+      "name": "regex-automata-rattle",
+      "source": "./",
+      "description": "Use regex-automata-rattle, regular expressions for Rattle with the syntax and leftmost-first matches of Rust's regex crate: a PikeVM proved to find a match exactly if the pattern matches, with the leftmost start and in linear time."
+    }
+  ]
+}

@@ -1,0 +1,507 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What a regular expression matches, as Rust's regex crate finds it.
+--
+-- `Matches` says by rules on the tree which spans of a text a pattern matches. Which of them the crate gives is
+-- said on the pattern's graph: a pattern is a tree (`Node`). Its graph (`points`) is the one that the crate's Thompson compiler builds: a point
+-- reads a character, checks an assertion, chooses between two ways in order of preference, or writes the position
+-- to a slot. A search tries the ways in order of preference, depth first, and drops a way that comes back to a
+-- point at the same position without reading a character. The first way to reach the end is the match, from the
+-- first position that has one. Positions count characters; the slots hold byte offsets.
+
+pub mod Data
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use None, Option, Some, ⊤
+from Rattle.core.specs.Text.Utf8 use encode_all
+from Rattle.regex_automata.types use Alt, Cat, Char, Check, Class, Empty, Group, Inst, Look, Match, Node, Repeat, Save, Split
+from Rattle.regex_automata.specs.Data use word_ranges
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, length, replicate, set, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌, ◌≢◌
+from std.Path use ◌≡◌
+
+-- ---- The graph of a pattern
+
+-- Whether every match of a node reads a character, as regex-syntax's `minimum_len` decides it: `None` for a node
+-- that can never match, and otherwise the least number of characters (only whether it is 0 matters here).
+abbrev pub min_len : Node → Option ℕ
+min_len Empty = Some 0
+min_len (Class [] ) = None
+min_len (Class (_ ∷ _)) = Some 1
+min_len (Look _) = Some 0
+min_len (Cat a b) = elim (min_len a) [ None ↦ None | Some x ↦ elim (min_len b) [ None ↦ None | Some y ↦ Some (x + y) ] ]
+min_len (Alt a b) =
+    elim (min_len a) [ None ↦ None | Some x ↦ elim (min_len b) [ None ↦ None | Some y ↦ Some (cond (ltb x y) x y) ] ]
+min_len (Group _ a) = min_len a
+min_len (Repeat low _ _ a) = elim (min_len a) [ None ↦ None | Some x ↦ Some (x * low) ]
+
+abbrev pub reads : Node → Bool
+reads n = elim (min_len n) [ None ↦ false | Some x ↦ ltb 0 x ]
+
+-- A choice, with the preferred way first.
+abbrev pub split : (greedy : Bool) (take skip : ℕ) → Inst
+split greedy take skip = cond greedy (Split take skip) (Split skip take)
+
+-- How many points a node has.
+abbrev pub size : Node → ℕ
+size Empty = 0
+size (Class _) = 1
+size (Look _) = 1
+size (Cat a b) = size a + size b
+size (Alt a b) = suc (size a + size b)
+size (Group _ a) = suc (suc (size a))
+size (Repeat low high _ a) =
+    elim high [
+      | Some top ↦ low * size a + (top - low) * suc (size a)
+      | None ↦ cond (eqb low 0) (cond (reads a) (suc (size a)) (suc (suc (size a)))) (low * size a + 1)
+    ]
+
+-- The helpers below take a node by its points `pa`, its entry `ea` and its size `sa`, each given where the node
+-- starts and where it goes on to.
+
+-- `k` copies, one after the other.
+abbrev pub copies_entry : (k : ℕ) (ea : ℕ → ℕ → ℕ) (sa base next : ℕ) → ℕ
+copies_entry zero ea sa base next = next
+copies_entry (suc k) ea sa base next = ea base (copies_entry k ea sa (base + sa) next)
+
+abbrev pub copies : (k : ℕ) (pa : ℕ → ℕ → List Inst) (ea : ℕ → ℕ → ℕ) (sa base next : ℕ) → List Inst
+copies zero pa ea sa base next = []
+copies (suc k) pa ea sa base next = pa base (copies_entry k ea sa (base + sa) next) ++ copies k pa ea sa (base + sa) next
+
+-- `k` optional copies, each of which may skip all the rest.
+abbrev pub chain_entry : (k base next : ℕ) → ℕ
+chain_entry zero base next = next
+chain_entry (suc k) base next = base
+
+abbrev pub chain : (k : ℕ) (pa : ℕ → ℕ → List Inst) (ea : ℕ → ℕ → ℕ) (sa : ℕ) (greedy : Bool) (base next : ℕ) → List Inst
+chain zero pa ea sa greedy base next = []
+chain (suc k) pa ea sa greedy base next =
+    split greedy (ea (suc base) (chain_entry k (suc (base + sa)) next)) next
+      ∷ (pa (suc base) (chain_entry k (suc (base + sa)) next) ++ chain k pa ea sa greedy (suc (base + sa)) next)
+
+-- At least one copy: the copy, then a point that goes round again or on.
+abbrev pub plus : (pa : ℕ → ℕ → List Inst) (ea : ℕ → ℕ → ℕ) (sa : ℕ) (greedy : Bool) (base next : ℕ) → List Inst
+plus pa ea sa greedy base next = pa base (base + sa) ++ [ split greedy (ea base (base + sa)) next ]
+
+-- Any number of copies. A node that always reads loops through one point; one that may not loops through two,
+-- as in `(a+)?`.
+abbrev pub star : (ra : Bool) (pa : ℕ → ℕ → List Inst) (ea : ℕ → ℕ → ℕ) (sa : ℕ) (greedy : Bool) (base next : ℕ) → List Inst
+star ra pa ea sa greedy base next =
+    cond ra
+      (split greedy (ea (suc base) base) next ∷ pa (suc base) base)
+      (split greedy (ea (suc base) (suc (base + sa))) next
+        ∷ (pa (suc base) (suc (base + sa)) ++ [ split greedy (ea (suc base) (suc (base + sa))) next ]))
+
+-- Where a node that starts at `base` and goes on to `next` is entered.
+abbrev pub entry : (n : Node) (base next : ℕ) → ℕ
+entry Empty base next = next
+entry (Class _) base next = base
+entry (Look _) base next = base
+entry (Cat a b) base next = entry a base (entry b (base + size a) next)
+entry (Alt _ _) base next = base
+entry (Group _ _) base next = base
+entry (Repeat low high greedy a) base next =
+    elim high [
+      | Some top ↦ copies_entry low (entry a) (size a) base (chain_entry (top - low) (base + low * size a) next)
+      | None ↦
+        cond (eqb low 0) base
+          (copies_entry (low - 1) (entry a) (size a) base (entry a (base + (low - 1) * size a) (base + low * size a)))
+    ]
+
+-- The points of a node that starts at `base` and goes on to `next`.
+abbrev pub points : (n : Node) (base next : ℕ) → List Inst
+points Empty base next = []
+points (Class ranges) base next = [ Char ranges next ]
+points (Look k) base next = [ Check k next ]
+points (Cat a b) base next = points a base (entry b (base + size a) next) ++ points b (base + size a) next
+points (Alt a b) base next =
+    Split (entry a (suc base) next) (entry b (suc (base + size a)) next)
+      ∷ (points a (suc base) next ++ points b (suc (base + size a)) next)
+points (Group g a) base next =
+    Save (2 * g) (entry a (suc base) (suc (base + size a)))
+      ∷ (points a (suc base) (suc (base + size a)) ++ [ Save (suc (2 * g)) next ])
+points (Repeat low high greedy a) base next =
+    elim high [
+      | Some top ↦
+        copies low (points a) (entry a) (size a) base (chain_entry (top - low) (base + low * size a) next)
+          ++ chain (top - low) (points a) (entry a) (size a) greedy (base + low * size a) next
+      | None ↦
+        cond (eqb low 0) (star (reads a) (points a) (entry a) (size a) greedy base next)
+          (copies (low - 1) (points a) (entry a) (size a) base (entry a (base + (low - 1) * size a) (base + low * size a))
+            ++ plus (points a) (entry a) (size a) greedy (base + (low - 1) * size a) next)
+    ]
+
+-- The program of a pattern: the whole pattern as group 0, then the end.
+abbrev pub program : Node → List Inst
+program n = points (Group 0 n) 0 (size (Group 0 n)) ++ [ Match ]
+
+-- ---- Which patterns are compiled
+
+-- The most points a program may have, besides the group of the whole and the end.
+abbrev pub limit : ℕ
+limit = 500000
+
+abbrev pub capped : ℕ → Option ℕ
+capped v = cond (leb v limit) (Some v) None
+
+-- The size of a node if neither it nor any part of it has more than `limit` points.
+abbrev pub checked : Node → Option ℕ
+checked Empty = Some 0
+checked (Class _) = Some 1
+checked (Look _) = Some 1
+checked (Cat a b) = elim (checked a) [ None ↦ None | Some x ↦ elim (checked b) [ None ↦ None | Some y ↦ capped (x + y) ] ]
+checked (Alt a b) =
+    elim (checked a) [ None ↦ None | Some x ↦ elim (checked b) [ None ↦ None | Some y ↦ capped (suc (x + y)) ] ]
+checked (Group _ a) = elim (checked a) [ None ↦ None | Some x ↦ capped (suc (suc x)) ]
+checked (Repeat low high _ a) =
+    elim (checked a) [
+      | None ↦ None
+      | Some x ↦
+        capped (elim high [
+          | Some top ↦ low * x + (top - low) * suc x
+          | None ↦ cond (eqb low 0) (cond (reads a) (suc x) (suc (suc x))) (low * x + 1)
+        ])
+    ]
+
+-- Whether a node is entered at the point that follows it, whatever that is: it has no points at all.
+abbrev pub passes : Node → Bool
+passes Empty = true
+passes (Class _) = false
+passes (Look _) = false
+passes (Cat a b) = passes a && passes b
+passes (Alt _ _) = false
+passes (Group _ _) = false
+passes (Repeat low (Some top) _ a) = (eqb low 0 || passes a) && eqb (top - low) 0
+passes (Repeat _ None _ _) = false
+
+-- `min_len` told as 0 for never, 1 for may be empty and 2 for always reads.
+abbrev pub min_code : Option ℕ → ℕ
+min_code None = 0
+min_code (Some zero) = 1
+min_code (Some (suc _)) = 2
+
+-- ---- Assertions
+
+-- The kinds, numbered as here: 0 `\A`, 1 `\z`, 2 `(?m:^)`, 3 `(?m:$)`, 4 `(?mR:^)`, 5 `(?mR:$)`, 6 `(?-u:\b)`,
+-- 7 `(?-u:\B)`, 8 `\b`, 9 `\B`, 10 `(?-u:\b{start})`, 11 `(?-u:\b{end})`, 12 `\b{start}`, 13 `\b{end}`,
+-- 14 `(?-u:\b{start-half})`, 15 `(?-u:\b{end-half})`, 16 `\b{start-half}`, 17 `\b{end-half}`.
+
+-- Ranges are kept flat: the first and the last character of each, one range after the other.
+abbrev pub in_ranges : List ℕ → ℕ → Bool
+in_ranges [] c = false
+in_ranges (lo ∷ []) c = false
+in_ranges (lo ∷ hi ∷ rest) c = (leb lo c && leb c hi) || in_ranges rest c
+
+abbrev pub is_ascii_word : ℕ → Bool
+is_ascii_word c = (leb 0x30 c && leb c 0x39) || (leb 0x41 c && leb c 0x5A) || eqb c 0x5F || (leb 0x61 c && leb c 0x7A)
+
+abbrev pub is_word : ℕ → Bool
+is_word c = in_ranges word_ranges c
+
+-- The character before position `i` and the one at it, if there are.
+abbrev pub before : (text : List ℕ) (i : ℕ) → Option ℕ
+before text zero = None
+before text (suc i) = Some (get_or text i 0)
+
+abbrev pub at : (text : List ℕ) (i : ℕ) → Option ℕ
+at text i = cond (ltb i (length text)) (Some (get_or text i 0)) None
+
+abbrev pub is : (Option ℕ) → (ℕ → Bool) → Bool
+is None p = false
+is (Some c) p = p c
+
+abbrev pub eqb_bool : Bool → Bool → Bool
+eqb_bool x y = cond x y (not y)
+
+abbrev pub holds : (kind : ℕ) (text : List ℕ) (i : ℕ) → Bool
+holds kind text i =
+    let b = before text i in
+    let a = at text i in
+    let start = eqb i 0 in
+    let end = eqb i (length text) in
+    let wa = is b is_ascii_word in
+    let wa' = is a is_ascii_word in
+    let wu = is b is_word in
+    let wu' = is a is_word in
+    get_or [
+      start, end, start || is b (λ c. eqb c 10), end || is a (λ c. eqb c 10),
+      start || is b (λ c. eqb c 10) || (is b (λ c. eqb c 13) && not (is a (λ c. eqb c 10))),
+      end || is a (λ c. eqb c 13) || (is a (λ c. eqb c 10) && not (is b (λ c. eqb c 13))),
+      not (eqb_bool wa wa'), eqb_bool wa wa', not (eqb_bool wu wu'), eqb_bool wu wu',
+      not wa && wa', wa && not wa', not wu && wu', wu && not wu', not wa, not wa', not wu, not wu'
+    ] kind false
+
+-- ---- What a pattern matches
+
+-- `r` `k` times, from `i` to `j`.
+abbrev pub Times : (r : ℕ → ℕ → Type 0) (k i j : ℕ) → Type 0
+Times r zero i j = i ≡ j
+Times r (suc k) i j = (m : ℕ) × r i m × Times r k m j
+
+-- At most `top` turns, or any number. A parser never gives `top` below `low`; if it did, `low` would count.
+abbrev pub Within : (high : Option ℕ) (low k : ℕ) → Type 0
+Within None low k = ⊤
+Within (Some top) low k = k ≤ low + (top - low)
+
+-- Node `n` matches the characters of `text` from position `i` up to `j`.
+abbrev pub Matches : (n : Node) (text : List ℕ) (i j : ℕ) → Type 0
+Matches Empty text i j = i ≡ j
+Matches (Class ranges) text i j = (j ≡ suc i) × (i < length text) × (in_ranges ranges (get_or text i 0) ≡ true)
+Matches (Look kind) text i j = (j ≡ i) × (holds kind text i ≡ true)
+Matches (Cat a b) text i j = (m : ℕ) × Matches a text i m × Matches b text m j
+Matches (Alt a b) text i j = Matches a text i j ⊎ Matches b text i j
+Matches (Group _ a) text i j = Matches a text i j
+Matches (Repeat low high _ a) text i j = (k : ℕ) × (low ≤ k) × Within high low k × Times (Matches a text) k i j
+
+-- ---- Walks through a graph
+
+-- One step of a walk from a point with instruction `x`, at position `i`: `rest` says how the walk goes on from the
+-- point and position that the step reaches. `m` chooses the way at a choice.
+abbrev pub Via : (text : List ℕ) (x : Inst) (m : Bool) (i : ℕ) (rest : ℕ → ℕ → Type 0) → Type 0
+Via text (Char ranges next) m i rest = (i < length text) × (in_ranges ranges (get_or text i 0) ≡ true) × rest next (suc i)
+Via text (Check kind next) m i rest = (holds kind text i ≡ true) × rest next i
+Via text (Split a b) m i rest = rest (cond m a b) i
+Via text (Save _ next) m i rest = rest next i
+Via text Match m i rest = ⊥
+
+-- A walk from point `pc` at position `i` to point `end` at `j`. `moves` says which way each step takes at a choice;
+-- at other points its value does not matter. A point past the end of the program is the end of a match.
+abbrev pub Walk : (prog : List Inst) (text : List ℕ) (pc i : ℕ) (moves : List Bool) (end j : ℕ) → Type 0
+Walk prog text pc i [] end j = (pc ≡ end) × (i ≡ j)
+Walk prog text pc i (m ∷ moves) end j = Via text (get_or prog pc Match) m i (λ q k. Walk prog text q k moves end j)
+
+-- The program has the points `xs` from `base` on.
+abbrev pub Sub : (prog : List Inst) (base : ℕ) (xs : List Inst) → Type 0
+Sub prog base xs = (k : ℕ) → k < length xs → get_or prog (base + k) Match ≡ get_or xs k Match
+
+-- ---- The search
+
+abbrev pub Slots : Type 0
+Slots = List (Option ℕ)
+
+abbrev pub has : List ℕ → ℕ → Bool
+has [] x = false
+has (y ∷ rest) x = eqb x y || has rest x
+
+-- The byte offset of position `i`.
+abbrev pub offset : (text : List ℕ) (i : ℕ) → ℕ
+offset text i = length (encode_all (take i text))
+
+abbrev pub first : Option Slots → Option Slots → Option Slots
+first None later = later
+first (Some s) later = Some s
+
+-- From point `pc` at position `i`, with the points already passed at `i` in `seen`: the slots of the first way to
+-- the end. `fuel` bounds the depth; `enough` below is always enough.
+abbrev pub search : (fuel : ℕ) (prog : List Inst) (text : List ℕ) (pc i : ℕ) (seen : List ℕ) (slots : Slots) → Option Slots
+search zero prog text pc i seen slots = None
+search (suc fuel) prog text pc i seen slots =
+    cond (has seen pc) None
+    (cond (ltb pc (length prog))
+      (elim (get_or prog pc Match) [
+        | Char ranges next ↦
+          cond (ltb i (length text) && in_ranges ranges (get_or text i 0)) (search fuel prog text next (suc i) [] slots) None
+        | Check kind next ↦ cond (holds kind text i) (search fuel prog text next i (pc ∷ seen) slots) None
+        | Split a b ↦ first (search fuel prog text a i (pc ∷ seen) slots) (search fuel prog text b i (pc ∷ seen) slots)
+        | Save k next ↦ search fuel prog text next i (pc ∷ seen) (set slots k (Some (offset text i)))
+        | Match ↦ Some slots
+      ])
+      None)
+
+abbrev pub enough : (prog : List Inst) (text : List ℕ) → ℕ
+enough prog text = suc ((suc (length text)) * (suc (length prog)))
+
+-- The first position from `start` on where the pattern matches, and the slots of the match there.
+abbrev pub leftmost : (fuel : ℕ) (prog : List Inst) (text : List ℕ) (groups start : ℕ) → Option Slots
+leftmost zero prog text groups start = None
+leftmost (suc fuel) prog text groups start =
+    first (search (enough prog text) prog text 0 start [] (replicate (2 * groups) None))
+      (cond (ltb start (length text)) (leftmost fuel prog text groups (suc start)) None)
+
+-- The match of a pattern with `groups` groups, the whole one included, from position `start` on.
+abbrev pub captures_at : (n : Node) (groups : ℕ) (text : List ℕ) (start : ℕ) → Option Slots
+captures_at n groups text start = leftmost (suc (length text - start)) (program n) text groups start
+
+abbrev pub captures : (n : Node) (groups : ℕ) (text : List ℕ) → Option Slots
+captures n groups text = captures_at n groups text 0
+
+-- ---- The lists of the PikeVM
+--
+-- At each position the PikeVM keeps a list of points in order of preference, `pcs`, and for each the position where
+-- its match began, `starts`. `marks` says by the value `suc at` which points the list at `at` has.
+
+abbrev pub In : (xs : List ℕ) (p : ℕ) → Type 0
+In xs p = (z : ℕ) × (z < length xs) × (get_or xs z 0 ≡ p)
+
+-- Point `y` is in the list, with a start no later than `s`.
+abbrev pub Has : (pcs starts : List ℕ) (y s : ℕ) → Type 0
+Has pcs starts y s = (z : ℕ) × (z < length pcs) × (get_or pcs z 0 ≡ y) × (get_or starts z 0 ≤ s)
+
+abbrev pub Marked : (marks pcs : List ℕ) (v : ℕ) → Type 0
+Marked marks pcs v = (p : ℕ) → p < length marks → ((get_or marks p 0 ≡ v) → In pcs p) × (In pcs p → get_or marks p 0 ≡ v)
+
+abbrev pub MarksBelow : (marks : List ℕ) (v : ℕ) → Type 0
+MarksBelow marks v = (p : ℕ) → get_or marks p 0 ≤ v
+
+abbrev pub Sorted : List ℕ → Type 0
+Sorted xs = (x y : ℕ) → x ≤ y → y < length xs → get_or xs x 0 ≤ get_or xs y 0
+
+abbrev pub AtMost : (xs : List ℕ) (v : ℕ) → Type 0
+AtMost xs v = (x : ℕ) → x < length xs → get_or xs x 0 ≤ v
+
+abbrev pub Below : (xs : List ℕ) (v : ℕ) → Type 0
+Below xs v = (x : ℕ) → x < length xs → get_or xs x 0 < v
+
+abbrev pub Extends : (old new : List ℕ) → Type 0
+Extends old new = (length old ≤ length new) × ((z : ℕ) → z < length old → get_or new z 0 ≡ get_or old z 0)
+
+-- Each point of the list is reached from the start of the program, from its start up to `at`.
+abbrev pub Reached : (prog : List Inst) (text pcs starts : List ℕ) (at : ℕ) → Type 0
+Reached prog text pcs starts at =
+    (x : ℕ) → x < length pcs → (w : List Bool) × Walk prog text 0 (get_or starts x 0) w (get_or pcs x 0) at
+
+-- `y` follows a point with instruction `x` at position `at` without reading.
+abbrev pub Follows : (text : List ℕ) (x : Inst) (at y : ℕ) → Type 0
+Follows text (Char _ _) at y = ⊥
+Follows text (Check kind next) at y = (holds kind text at ≡ true) × (y ≡ next)
+Follows text (Split a b) at y = (y ≡ a) ⊎ (y ≡ b)
+Follows text (Save _ next) at y = y ≡ next
+Follows text Match at y = ⊥
+
+-- The points pushed for instruction `x` are just those that follow it.
+abbrev pub Succs : (text : List ℕ) (x : Inst) (at : ℕ) (ys : List ℕ) → Type 0
+Succs text x at ys = ((y : ℕ) → Follows text x at y → In ys y) × ((z : ℕ) → z < length ys → Follows text x at (get_or ys z 0))
+
+-- What follows a point of the list without reading is in the list too, with a start no later.
+abbrev pub Closed : (prog : List Inst) (text pcs starts : List ℕ) (at : ℕ) → Type 0
+Closed prog text pcs starts at =
+    (x : ℕ) → x < length pcs → (y : ℕ) → y < length prog → Follows text (get_or prog (get_or pcs x 0) Match) at y
+      → Has pcs starts y (get_or starts x 0)
+
+-- While a list grows: or else `y` waits on the stack, for a point added with start `start`.
+abbrev pub ClosedOr : (prog : List Inst) (text pcs starts stack : List ℕ) (at start : ℕ) → Type 0
+ClosedOr prog text pcs starts stack at start =
+    (x : ℕ) → x < length pcs → (y : ℕ) → y < length prog → Follows text (get_or prog (get_or pcs x 0) Match) at y
+      → Has pcs starts y (get_or starts x 0) ⊎ (In stack y × (get_or starts x 0 ≡ start))
+
+-- How many marks differ from `v`.
+abbrev pub unset : (marks : List ℕ) (v : ℕ) → ℕ
+unset [] v = 0
+unset (x ∷ rest) v = cond (eqb x v) (unset rest v) (suc (unset rest v))
+
+-- What the threads of position `at` may still add.
+abbrev pub cost : (marks : List ℕ) (at : ℕ) → ℕ
+cost marks at = unset marks (suc at)
+
+abbrev pub ListOk : (prog : List Inst) (text : List ℕ) (at : ℕ) (marks pcs starts : List ℕ) → Type 0
+ListOk prog text at marks pcs starts =
+    (length marks ≡ length prog) × (length starts ≡ length pcs) × Marked marks pcs (suc at) × MarksBelow marks (suc at)
+      × Closed prog text pcs starts at × Sorted starts × Below pcs (length prog) × Reached prog text pcs starts at
+
+-- What `add` keeps while its stack is not empty.
+abbrev pub AddInv :
+    (prog : List Inst) (text : List ℕ) (at pc start : ℕ) (marks0 pcs0 starts0 : List ℕ) (steps0 : ℕ)
+      (marks pcs starts stack : List ℕ) (steps : ℕ) → Type 0
+AddInv prog text at pc start marks0 pcs0 starts0 steps0 marks pcs starts stack steps =
+    (length marks ≡ length prog) × (length starts ≡ length pcs) × Marked marks pcs (suc at) × MarksBelow marks (suc at)
+      × ClosedOr prog text pcs starts stack at start × Sorted starts × AtMost starts start × Below pcs (length prog)
+      × Reached prog text pcs starts at
+      × ((z : ℕ) → z < length stack → (w : List Bool) × Walk prog text 0 start w (get_or stack z 0) at)
+      × Extends pcs0 pcs × Extends starts0 starts
+      × (pc < length prog → Has pcs starts pc start ⊎ In stack pc)
+      × (steps + cost marks at ≤ steps0 + cost marks0 at)
+
+-- A start that could still give an earlier match than the one found.
+abbrev pub Live : (found : Option (ℕ × ℕ)) (s : ℕ) → Type 0
+Live None s = ⊤
+Live (Some te) s = s < te.0
+
+-- The match found so far: reached from its start, and no thread of the list began later.
+abbrev pub FoundOk : (prog : List Inst) (text : List ℕ) (found : Option (ℕ × ℕ)) (at : ℕ) (starts : List ℕ) → Type 0
+FoundOk prog text None at starts = ⊤
+FoundOk prog text (Some te) at starts =
+    (te.0 ≤ at) × AtMost starts te.0
+      × ((p : ℕ) × (p < length prog) × (get_or prog p Match ≡ Match) × (w : List Bool) × Walk prog text 0 te.0 w p te.1)
+
+-- Every point reached at `at` from a live start before `upto` is in the list, with a start no later.
+abbrev pub Complete : (prog : List Inst) (text pcs starts : List ℕ) (found : Option (ℕ × ℕ)) (upto at : ℕ) → Type 0
+Complete prog text pcs starts found upto at =
+    (s : ℕ) → s < upto → Live found s → (p : ℕ) → p < length prog → (w : List Bool) → Walk prog text 0 s w p at
+      → Has pcs starts p s
+
+-- Every match that ends before `at` starts no earlier than the one found.
+abbrev pub Earlier : (prog : List Inst) (text : List ℕ) (found : Option (ℕ × ℕ)) (at : ℕ) → Type 0
+Earlier prog text found at =
+    (s e p : ℕ) → e < at → p < length prog → get_or prog p Match ≡ Match → (w : List Bool) → Walk prog text 0 s w p e
+      → elim found [ None ↦ ⊥ | Some te ↦ te.0 ≤ s ]
+
+-- ---- The states of `pike`
+
+-- No thread of the lists began after this.
+abbrev pub bound : (found : Option (ℕ × ℕ)) (at : ℕ) → ℕ
+bound None at = at
+bound (Some te) at = te.0
+
+-- At the top of position `at`.
+abbrev pub ScanInv :
+    (prog : List Inst) (text : List ℕ) (at : ℕ) (marks cur cur_s nxt nxt_s stack : List ℕ) (found : Option (ℕ × ℕ))
+      (steps : ℕ) → Type 0
+ScanInv prog text at marks cur cur_s nxt nxt_s stack found steps =
+    (at ≤ length text) × ListOk prog text at marks cur cur_s × AtMost cur_s at
+      × (nxt ≡ []) × (nxt_s ≡ []) × (stack ≡ [])
+      × Complete prog text cur cur_s found at at × Earlier prog text found at × FoundOk prog text found at cur_s
+      × (steps + cost marks at ≤ (at + 1) * length prog)
+
+-- Once the thread that starts at `at` is added, if no match is found yet.
+abbrev pub ReadyInv :
+    (prog : List Inst) (text : List ℕ) (at : ℕ) (marks cur cur_s nxt nxt_s stack : List ℕ) (found : Option (ℕ × ℕ))
+      (steps : ℕ) → Type 0
+ReadyInv prog text at marks cur cur_s nxt nxt_s stack found steps =
+    (at ≤ length text) × ListOk prog text at marks cur cur_s × AtMost cur_s at
+      × (nxt ≡ []) × (nxt_s ≡ []) × (stack ≡ [])
+      × Complete prog text cur cur_s found (at + 1) at × Earlier prog text found at × FoundOk prog text found at cur_s
+      × (steps + cost marks at ≤ (at + 1) * length prog)
+
+-- While the threads of position `at` are stepped, `k` of them so far.
+abbrev pub LoopK :
+    (prog : List Inst) (text : List ℕ) (at k : ℕ) (marks cur cur_s nxt nxt_s stack : List ℕ) (found : Option (ℕ × ℕ))
+      (steps : ℕ) → Type 0
+LoopK prog text at k marks cur cur_s nxt nxt_s stack found steps =
+    (at ≤ length text) × (k ≤ length cur) × (length cur_s ≡ length cur) × Sorted cur_s × Below cur (length prog)
+      × Reached prog text cur cur_s at × AtMost cur_s (bound found at) × AtMost cur_s at
+      × Complete prog text cur cur_s found (at + 1) at × Earlier prog text found at × FoundOk prog text found at cur_s
+      × ListOk prog text (at + 1) marks nxt nxt_s × (stack ≡ []) × AtMost nxt_s (bound found at)
+      × ((x : ℕ) → k ≤ x → x < length cur → AtMost nxt_s (get_or cur_s x 0))
+      × ((x : ℕ) → x < k → get_or prog (get_or cur x 0) Match ≢ Match)
+      × ((x : ℕ) → x < k → (r : List ℕ) → (nx : ℕ) → get_or prog (get_or cur x 0) Match ≡ Char r nx → at < length text
+          → in_ranges r (get_or text at 0) ≡ true → nx < length prog → Has nxt nxt_s nx (get_or cur_s x 0))
+      × (steps + cost marks (at + 1) ≤ (at + 1 + 1) * length prog)
+      × (length text ≤ at → steps ≤ (at + 1) * length prog)
+
+-- Once the threads of position `at` are stepped.
+abbrev pub AfterK :
+    (prog : List Inst) (text : List ℕ) (at : ℕ) (marks nxt nxt_s stack : List ℕ) (found : Option (ℕ × ℕ)) (steps : ℕ)
+      → Type 0
+AfterK prog text at marks nxt nxt_s stack found steps =
+    (at ≤ length text) × ListOk prog text (at + 1) marks nxt nxt_s × (stack ≡ []) × AtMost nxt_s at
+      × Complete prog text nxt nxt_s found (at + 1) (at + 1) × Earlier prog text found (at + 1)
+      × FoundOk prog text found at nxt_s
+      × (steps + cost marks (at + 1) ≤ (at + 1 + 1) * length prog)
+      × (length text ≤ at → steps ≤ (at + 1) * length prog)
+
+-- What `pike` promises.
+abbrev pub PikeOk : (prog : List Inst) (text : List ℕ) (found : Option (ℕ × ℕ)) (steps : ℕ) → Type 0
+PikeOk prog text found steps =
+    ((t e : ℕ) → found ≡ Some (t, e)
+      → (p : ℕ) × (p < length prog) × (get_or prog p Match ≡ Match) × (w : List Bool) × Walk prog text 0 t w p e)
+    × ((t e : ℕ) → found ≡ Some (t, e) → (s e2 p : ℕ) → s < t → p < length prog → get_or prog p Match ≡ Match
+      → (w : List Bool) → Walk prog text 0 s w p e2 → ⊥)
+    × (found ≡ None → (s e p : ℕ) → s < length text + 1 → p < length prog → get_or prog p Match ≡ Match
+      → (w : List Bool) → Walk prog text 0 s w p e → ⊥)
+    × (steps ≤ (length text + 1) * length prog)
+    × ((t e : ℕ) → found ≡ Some (t, e) → (t ≤ e) × (e ≤ length text))

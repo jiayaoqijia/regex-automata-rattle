@@ -1,0 +1,43 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The definition computes the crate's answers on a few patterns.
+
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use None, Option, Some
+from Rattle.regex_automata.specs use captures
+from Rattle.regex_automata.types use Alt, Cat, Class, Empty, Group, Look, Repeat
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+-- `a(b|c)*` on "abc": the whole is 0..3, and the group's last turn 2..3.
+abc : captures (Cat (Class [ 97, 97 ]) (Repeat 0 None true (Group 1 (Alt (Class [ 98, 98 ]) (Class [ 99, 99 ]))))) 2 [ 97, 98, 99 ]
+    ≡ Some [ Some 0, Some 3, Some 2, Some 3 ]
+unfolding native.List.replicate native.List.set
+abc = refl
+
+-- `(?:a*([ab]{2,}a??|)??)+` on "abaa" is 0..1 with no group: the second turn comes back to the loop of `a*` at 1.
+second_turn : captures
+      (Repeat 1 None true
+        (Cat (Repeat 0 None true (Class [ 97, 97 ]))
+          (Repeat 0 (Some 1) false
+            (Group 1 (Alt (Cat (Repeat 2 None true (Class [ 97, 98 ])) (Repeat 0 (Some 1) false (Class [ 97, 97 ]))) Empty)))))
+      2 [ 97, 98, 97, 97 ]
+    ≡ Some [ Some 0, Some 1, None, None ]
+unfolding native.List.replicate native.List.set
+second_turn = refl
+
+-- `\bb` on "a b" is 2..3, and `é` takes two bytes: `b` on "éb" is 2..3.
+word : captures (Cat (Look 8) (Class [ 98, 98 ])) 1 [ 97, 32, 98 ] ≡ Some [ Some 2, Some 3 ]
+unfolding native.List.replicate native.List.set
+word = refl
+
+bytes : captures (Class [ 98, 98 ]) 1 [ 233, 98 ] ≡ Some [ Some 2, Some 3 ]
+unfolding native.List.replicate native.List.set
+bytes = refl
+
+-- `(a*)*` on "b": the group matches empty at 0.
+empty_turn : captures (Repeat 0 None true (Group 1 (Repeat 0 None true (Class [ 97, 97 ])))) 2 [ 98 ] ≡ Some [ Some 0, Some 0, Some 0, Some 0 ]
+unfolding native.List.replicate native.List.set
+empty_turn = refl

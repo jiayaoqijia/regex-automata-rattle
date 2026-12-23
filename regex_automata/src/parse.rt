@@ -1,0 +1,1427 @@
+// Copyright 2026 The regex-automata-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The parser: the syntax of regex-syntax 0.8, lowered with its flags into the tree on which matching is defined.
+//! It is tested against regex-syntax, not proved.
+
+use super::tables;
+use super::Node;
+
+/// Why a pattern was refused, and where.
+#[derive(Clone, Copy, Drop)]
+pub struct Error {
+    /// What went wrong: one of the constants below.
+    pub kind: u32,
+    /// The position, in characters of the pattern, where it was found.
+    pub at: usize,
+}
+
+/// The pattern ended in the middle of something.
+pub const UNEXPECTED_END: u32 = 1;
+/// A `)` without its `(`, or a `(` without its `)`.
+pub const UNBALANCED: u32 = 2;
+/// A repetition with nothing before it.
+pub const NOTHING_TO_REPEAT: u32 = 3;
+/// A counted repetition that is not well formed, or whose least count is larger than its most.
+pub const BAD_COUNT: u32 = 4;
+/// An escape that regex-syntax does not know, or does not allow here.
+pub const BAD_ESCAPE: u32 = 5;
+/// A class that is empty or not well formed, or a range whose ends are out of order.
+pub const BAD_CLASS: u32 = 6;
+/// A flag that is unknown, repeated or missing.
+pub const BAD_FLAG: u32 = 7;
+/// A group name that is not well formed or used twice.
+pub const BAD_NAME: u32 = 8;
+/// A Unicode class whose name is unknown, or one of the properties that this library leaves out.
+pub const UNKNOWN_CLASS: u32 = 9;
+/// Something that could match invalid UTF-8, which a pattern for text may not.
+pub const INVALID_UTF8: u32 = 10;
+/// Look-around, backreferences and octal escapes, which regex-syntax refuses too.
+pub const UNSUPPORTED: u32 = 11;
+/// Groups, classes or repetitions nested more deeply than 250.
+pub const TOO_DEEP: u32 = 12;
+/// The program would have more points than `LIMIT`.
+pub const TOO_BIG: u32 = 13;
+
+const MAX_CHAR: u32 = 0x10FFFF;
+const NEST_LIMIT: u32 = 250;
+
+/// The flags that are in force.
+#[derive(Clone, Copy, Drop)]
+struct Flags {
+    case_insensitive: bool,
+    multi_line: bool,
+    dot_all: bool,
+    swap_greed: bool,
+    verbose: bool,
+    crlf: bool,
+    unicode: bool,
+}
+
+fn value(table: &[u32], i: usize) -> u32 {
+    match table.get(i) {
+        Some(v) => *v,
+        None => 0,
+    }
+}
+
+fn byte(table: &[u8], i: usize) -> u8 {
+    match table.get(i) {
+        Some(v) => *v,
+        None => 0,
+    }
+}
+
+// ---- Classes, as sorted lists of ranges that neither overlap nor touch, flat: first, last, first, last, ...
+
+/// Sorts the ranges and joins those that overlap or touch.
+fn canonical(ranges: &[u32]) -> Vec<u32> {
+    let mut packed: Vec<u64> = Vec::new();
+    let mut i: usize = 0;
+    while i.saturating_add(1) < ranges.len() {
+        let a = value(ranges, i);
+        let b = value(ranges, i + 1);
+        if a <= b {
+            packed.push(((a as u64) << 32) | (b as u64));
+        }
+        i += 2;
+    }
+    packed.sort_unstable();
+    let mut out: Vec<u32> = Vec::new();
+    let mut have = false;
+    let mut lo: u32 = 0;
+    let mut hi: u32 = 0;
+    let mut k: usize = 0;
+    while k < packed.len() {
+        let p = match packed.get(k) {
+            Some(v) => *v,
+            None => 0,
+        };
+        let a = (p >> 32) as u32;
+        let b = (p & 0xFFFF_FFFF) as u32;
+        if have && (a as u64) <= (hi as u64) + 1 {
+            if b > hi {
+                hi = b;
+            }
+        } else {
+            if have {
+                out.push(lo);
+                out.push(hi);
+            }
+            have = true;
+            lo = a;
+            hi = b;
+        }
+        k += 1;
+    }
+    if have {
+        out.push(lo);
+        out.push(hi);
+    }
+    out
+}
+
+/// The characters that are not in a canonical class.
+fn negate(ranges: &[u32]) -> Vec<u32> {
+    let mut out: Vec<u32> = Vec::new();
+    let mut next: u32 = 0;
+    let mut done = false;
+    let mut i: usize = 0;
+    while i.saturating_add(1) < ranges.len() {
+        let a = value(ranges, i);
+        let b = value(ranges, i + 1);
+        if a > next {
+            out.push(next);
+            out.push(a - 1);
+        }
+        if b >= MAX_CHAR {
+            done = true;
+        } else {
+            next = b + 1;
+        }
+        i += 2;
+    }
+    if !done {
+        out.push(next);
+        out.push(MAX_CHAR);
+    }
+    out
+}
+
+fn union(a: &[u32], b: &[u32]) -> Vec<u32> {
+    let mut all: Vec<u32> = Vec::new();
+    all.extend_from_slice(a);
+    all.extend_from_slice(b);
+    canonical(&all)
+}
+
+/// The characters in both canonical classes.
+fn intersect(a: &[u32], b: &[u32]) -> Vec<u32> {
+    let mut out: Vec<u32> = Vec::new();
+    let mut i: usize = 0;
+    let mut j: usize = 0;
+    while i.saturating_add(1) < a.len() && j.saturating_add(1) < b.len() {
+        let a0 = value(a, i);
+        let a1 = value(a, i + 1);
+        let b0 = value(b, j);
+        let b1 = value(b, j + 1);
+        let lo = if a0 > b0 { a0 } else { b0 };
+        let hi = if a1 < b1 { a1 } else { b1 };
+        if lo <= hi {
+            out.push(lo);
+            out.push(hi);
+        }
+        if a1 < b1 {
+            i += 2;
+        } else {
+            j += 2;
+        }
+    }
+    out
+}
+
+fn difference(a: &[u32], b: &[u32]) -> Vec<u32> {
+    let not_b = negate(b);
+    intersect(a, &not_b)
+}
+
+fn symmetric_difference(a: &[u32], b: &[u32]) -> Vec<u32> {
+    let all = union(a, b);
+    let both = intersect(a, b);
+    difference(&all, &both)
+}
+
+/// The first key of the case folding table that is at least `c`.
+fn first_key(c: u32) -> usize {
+    let keys: &[u32] = &tables::FOLD_KEYS;
+    let mut lo = 0;
+    let mut hi = keys.len();
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if value(keys, mid) < c {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+/// A canonical class with every character that simple case folding relates to one of its own, as regex-syntax's
+/// `case_fold_simple`. Without Unicode, only ASCII letters.
+fn fold(ranges: &[u32], unicode: bool) -> Vec<u32> {
+    let mut all: Vec<u32> = Vec::new();
+    all.extend_from_slice(ranges);
+    let mut i: usize = 0;
+    while i.saturating_add(1) < ranges.len() {
+        let a = value(ranges, i);
+        let b = value(ranges, i + 1);
+        if unicode {
+            let mut k = first_key(a);
+            while k < tables::FOLD_KEYS.len() && value(&tables::FOLD_KEYS, k) <= b {
+                let mut v = value(&tables::FOLD_STARTS, k) as usize;
+                let stop = value(&tables::FOLD_STARTS, k.saturating_add(1)) as usize;
+                while v < stop {
+                    let c = value(&tables::FOLD_VALUES, v);
+                    all.push(c);
+                    all.push(c);
+                    v += 1;
+                }
+                k += 1;
+            }
+        } else {
+            // The ASCII letters of the range, in the other case.
+            let lo_u = if a > 0x41 { a } else { 0x41 };
+            let hi_u = if b < 0x5A { b } else { 0x5A };
+            if lo_u <= hi_u {
+                all.push(lo_u + 32);
+                all.push(hi_u + 32);
+            }
+            let lo_l = if a > 0x61 { a } else { 0x61 };
+            let hi_l = if b < 0x7A { b } else { 0x7A };
+            if lo_l <= hi_l {
+                all.push(lo_l - 32);
+                all.push(hi_l - 32);
+            }
+        }
+        i += 2;
+    }
+    canonical(&all)
+}
+
+/// The named class `id` of the tables.
+fn named(id: usize) -> Vec<u32> {
+    let start = value(&tables::CLASSES, id.saturating_mul(2)) as usize;
+    let count = value(&tables::CLASSES, id.saturating_mul(2).saturating_add(1)) as usize;
+    let mut out: Vec<u32> = Vec::new();
+    let mut k: usize = 0;
+    while k < count {
+        out.push(value(&tables::CLASS_RANGES, start.saturating_add(k).saturating_mul(2)));
+        out.push(value(&tables::CLASS_RANGES, start.saturating_add(k).saturating_mul(2).saturating_add(1)));
+        k += 1;
+    }
+    out
+}
+
+fn one(a: u32, b: u32) -> Vec<u32> {
+    let mut out: Vec<u32> = Vec::new();
+    out.push(a);
+    out.push(b);
+    out
+}
+
+fn ascii_word() -> Vec<u32> {
+    let all = [0x30, 0x39, 0x41, 0x5A, 0x5F, 0x5F, 0x61, 0x7A];
+    canonical(&all)
+}
+
+fn ascii_space() -> Vec<u32> {
+    let all = [0x09, 0x0D, 0x20, 0x20];
+    canonical(&all)
+}
+
+fn unicode_word() -> Vec<u32> {
+    let mut out: Vec<u32> = Vec::new();
+    out.extend_from_slice(&tables::WORD);
+    out
+}
+
+/// Whether `c` is white space, as `char::is_whitespace`.
+fn is_space(c: u32) -> bool {
+    let space = named(tables::SPACE);
+    let mut i: usize = 0;
+    while i.saturating_add(1) < space.len() {
+        if value(&space, i) <= c && c <= value(&space, i + 1) {
+            return true;
+        }
+        i += 2;
+    }
+    false
+}
+
+/// The class of an ASCII class name such as `alpha`, as in `[[:alpha:]]`.
+fn ascii_class(name: &[u32]) -> Option<Vec<u32>> {
+    let names: [&[u8]; 14] = [
+        b"alnum", b"alpha", b"ascii", b"blank", b"cntrl", b"digit", b"graph", b"lower", b"print", b"punct",
+        b"space", b"upper", b"word", b"xdigit",
+    ];
+    let mut which: usize = 14;
+    let mut n: usize = 0;
+    while n < 14 {
+        let candidate: &[u8] = names[n];
+        if same(name, candidate) {
+            which = n;
+        }
+        n += 1;
+    }
+    let ranges: &[u32] = match which {
+        0 => &[0x30, 0x39, 0x41, 0x5A, 0x61, 0x7A],
+        1 => &[0x41, 0x5A, 0x61, 0x7A],
+        2 => &[0x00, 0x7F],
+        3 => &[0x09, 0x09, 0x20, 0x20],
+        4 => &[0x00, 0x1F, 0x7F, 0x7F],
+        5 => &[0x30, 0x39],
+        6 => &[0x21, 0x7E],
+        7 => &[0x61, 0x7A],
+        8 => &[0x20, 0x7E],
+        9 => &[0x21, 0x2F, 0x3A, 0x40, 0x5B, 0x60, 0x7B, 0x7E],
+        10 => &[0x09, 0x0D, 0x20, 0x20],
+        11 => &[0x41, 0x5A],
+        12 => &[0x30, 0x39, 0x41, 0x5A, 0x5F, 0x5F, 0x61, 0x7A],
+        13 => &[0x30, 0x39, 0x41, 0x46, 0x61, 0x66],
+        _ => return None,
+    };
+    Some(canonical(ranges))
+}
+
+/// Whether the characters are the ASCII bytes.
+fn same(chars: &[u32], bytes: &[u8]) -> bool {
+    if chars.len() != bytes.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < chars.len() {
+        if value(chars, i) != byte(bytes, i) as u32 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// A name as regex-syntax normalizes it (UAX44-LM3): ASCII only, lower case, without spaces, `_` and `-`, and
+/// without a leading `is`.
+fn normalize(name: &[u32]) -> Vec<u32> {
+    let mut start: usize = 0;
+    let mut is = false;
+    if name.len() >= 2 {
+        let a = value(name, 0) | 0x20;
+        let b = value(name, 1) | 0x20;
+        let a0 = value(name, 0);
+        let b0 = value(name, 1);
+        if (a0 == 0x69 || a0 == 0x49) && (b0 == 0x73 || b0 == 0x53) && a == 0x69 && b == 0x73 {
+            is = true;
+            start = 2;
+        }
+    }
+    let mut out: Vec<u32> = Vec::new();
+    let mut i = start;
+    while i < name.len() {
+        let c = value(name, i);
+        if c == 0x20 || c == 0x5F || c == 0x2D {
+        } else if 0x41 <= c && c <= 0x5A {
+            out.push(c + 32);
+        } else if c <= 0x7F {
+            out.push(c);
+        }
+        i += 1;
+    }
+    if is && out.len() == 1 && value(&out, 0) == 0x63 {
+        let mut isc: Vec<u32> = Vec::new();
+        isc.push(0x69);
+        isc.push(0x73);
+        isc.push(0x63);
+        return isc;
+    }
+    out
+}
+
+/// The kind and class of a normalized name in the table of aliases, of a kind from `lo` to `hi`.
+fn lookup(name: &[u32], lo: u32, hi: u32) -> Option<(u32, usize)> {
+    let rows = tables::ALIASES.len() / 3;
+    let mut r: usize = 0;
+    while r < rows {
+        let start = value(&tables::ALIASES, 3 * r) as usize;
+        let len = value(&tables::ALIASES, 3 * r + 1) as usize;
+        let tag = value(&tables::ALIASES, 3 * r + 2);
+        let kind = tag >> 16;
+        if lo <= kind && kind <= hi && len == name.len() {
+            let mut k: usize = 0;
+            let mut equal = true;
+            while k < len {
+                if byte(&tables::NAMES, start.saturating_add(k)) as u32 != value(name, k) {
+                    equal = false;
+                }
+                k += 1;
+            }
+            if equal {
+                return Some((kind, (tag & 0xFFFF) as usize));
+            }
+        }
+        r += 1;
+    }
+    None
+}
+
+/// The class of `\p{name}`, or of `\pN` for one letter, as regex-syntax's `ClassQuery` finds it, for the general
+/// categories and the scripts.
+fn unicode_class(name: &[u32]) -> Result<Vec<u32>, u32> {
+    // `name=value` or `name:value`, or `name!=value`, which negates.
+    let mut split = name.len();
+    let mut i: usize = 0;
+    while i < name.len() {
+        let c = value(name, i);
+        if (c == 0x3D || c == 0x3A) && split == name.len() {
+            split = i;
+        }
+        i += 1;
+    }
+    if split < name.len() {
+        let mut negated = false;
+        let mut end = split;
+        if split > 0 && value(name, split - 1) == 0x21 && value(name, split) == 0x3D {
+            negated = true;
+            end = split - 1;
+        }
+        let mut left: Vec<u32> = Vec::new();
+        let mut k: usize = 0;
+        while k < end {
+            left.push(value(name, k));
+            k += 1;
+        }
+        let mut right: Vec<u32> = Vec::new();
+        let mut k2 = split + 1;
+        while k2 < name.len() {
+            right.push(value(name, k2));
+            k2 += 1;
+        }
+        let property = normalize(&left);
+        let wanted = normalize(&right);
+        let class = match lookup(&property, 2, 4) {
+            Some((2, _)) => match lookup(&wanted, 0, 0) {
+                Some((_, id)) => named(id),
+                None => return Err(UNKNOWN_CLASS),
+            },
+            Some((3, _)) => match lookup(&wanted, 1, 1) {
+                Some((_, id)) => named(id),
+                None => return Err(UNKNOWN_CLASS),
+            },
+            _ => return Err(UNKNOWN_CLASS),
+        };
+        if negated {
+            return Ok(negate(&class));
+        }
+        return Ok(class);
+    }
+    let norm = normalize(name);
+    let special = same(&norm, b"cf") || same(&norm, b"sc") || same(&norm, b"lc");
+    if !special {
+        if let Some(_) = lookup(&norm, 2, 4) {
+            return Err(UNKNOWN_CLASS);
+        }
+    }
+    match lookup(&norm, 0, 1) {
+        Some((_, id)) => Ok(named(id)),
+        None => Err(UNKNOWN_CLASS),
+    }
+}
+
+/// A class folded if case does not count, then negated if asked, as regex-syntax treats each class, also inside
+/// another.
+fn fold_negate(ranges: &[u32], negated: bool, flags: Flags) -> Vec<u32> {
+    let folded = if flags.case_insensitive { fold(ranges, flags.unicode) } else { canonical(ranges) };
+    if negated { negate(&folded) } else { folded }
+}
+
+/// Whether a canonical class has ASCII only, as a class without Unicode must in a pattern for text, also inside
+/// another class.
+fn ascii_only(ranges: &[u32]) -> bool {
+    ranges.len() < 2 || value(ranges, ranges.len() - 1) <= 0x7F
+}
+
+/// A class as a node of the tree, after the flags: folded if case does not count, then negated if asked. Without
+/// Unicode, a class may hold ASCII only.
+fn finish_class(ranges: &[u32], negated: bool, flags: Flags) -> Result<Vec<u32>, u32> {
+    let out = fold_negate(ranges, negated, flags);
+    if !flags.unicode && out.len() >= 2 && value(&out, out.len() - 1) > 0x7F {
+        return Err(INVALID_UTF8);
+    }
+    Ok(out)
+}
+
+fn hex_digit(c: u32) -> Option<u32> {
+    if 0x30 <= c && c <= 0x39 {
+        Some(c - 0x30)
+    } else if 0x41 <= c && c <= 0x46 {
+        Some(c - 0x41 + 10)
+    } else if 0x61 <= c && c <= 0x66 {
+        Some(c - 0x61 + 10)
+    } else {
+        None
+    }
+}
+
+fn is_scalar(v: u32) -> bool {
+    v <= MAX_CHAR && !(0xD800 <= v && v <= 0xDFFF)
+}
+
+/// Whether `\c` stands for the character `c` itself.
+fn is_escapable(c: u32) -> bool {
+    if c > 0x7F {
+        return false;
+    }
+    let digit = 0x30 <= c && c <= 0x39;
+    let upper = 0x41 <= c && c <= 0x5A;
+    let lower = 0x61 <= c && c <= 0x7A;
+    !(digit || upper || lower || c == 0x3C || c == 0x3E)
+}
+
+/// A letter, digit or `_`, as in a group's name; other characters than ASCII are let through.
+fn is_name_char(c: u32, first: bool) -> bool {
+    let digit = 0x30 <= c && c <= 0x39;
+    let letter = (0x41 <= c && c <= 0x5A) || (0x61 <= c && c <= 0x7A) || c > 0x7F;
+    if first {
+        c == 0x5F || letter
+    } else {
+        c == 0x5F || c == 0x2E || c == 0x5B || c == 0x5D || letter || digit
+    }
+}
+
+/// What an escape outside a class stands for.
+#[derive(Drop)]
+enum Escaped {
+    Lit(u32),
+    Set(Vec<u32>),
+    Assertion(u8),
+}
+
+/// The parser's state: the pattern, the position, and the groups seen so far.
+#[derive(Drop)]
+struct Parser {
+    chars: Vec<u32>,
+    pos: usize,
+    groups: u32,
+    names: Vec<Vec<u32>>,
+    depth: u32,
+}
+
+impl Parser {
+    fn peek(&self) -> Option<u32> {
+        match self.chars.get(self.pos) {
+            Some(c) => Some(*c),
+            None => None,
+        }
+    }
+
+    fn peek_at(&self, k: usize) -> Option<u32> {
+        match self.chars.get(self.pos.saturating_add(k)) {
+            Some(c) => Some(*c),
+            None => None,
+        }
+    }
+
+    fn bump(&mut self) {
+        if self.pos < self.chars.len() {
+            self.pos += 1;
+        }
+    }
+
+    fn error(&self, kind: u32) -> Error {
+        Error { kind: kind, at: self.pos }
+    }
+
+    /// Skips white space and comments, in verbose mode.
+    fn skip_space(&mut self, flags: Flags) {
+        if !flags.verbose {
+            return;
+        }
+        loop {
+            match self.peek() {
+                Some(0x23) => {
+                    while let Some(c) = self.peek() {
+                        self.bump();
+                        if c == 0x0A {
+                            break;
+                        }
+                    }
+                }
+                Some(c) => {
+                    if is_space(c) {
+                        self.bump();
+                    } else {
+                        return;
+                    }
+                }
+                None => return,
+            }
+        }
+    }
+
+    fn enter(&mut self) -> Result<(), Error> {
+        self.depth = self.depth.saturating_add(1);
+        if self.depth > NEST_LIMIT {
+            return Err(self.error(TOO_DEEP));
+        }
+        Ok(())
+    }
+
+    fn leave(&mut self) {
+        if self.depth > 0 {
+            self.depth -= 1;
+        }
+    }
+
+    /// Branches until the end of the pattern or a `)`.
+    fn alternation(&mut self, flags: &mut Flags) -> Result<Node, Error> {
+        let mut branches: Vec<Node> = Vec::new();
+        loop {
+            let branch = self.concatenation(flags)?;
+            branches.push(branch);
+            if self.peek() == Some(0x7C) {
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        let mut node = match branches.pop() {
+            Some(n) => n,
+            None => Node::Empty,
+        };
+        while let Some(previous) = branches.pop() {
+            node = Node::Alt(Box::new(previous), Box::new(node));
+        }
+        Ok(node)
+    }
+
+    /// Items until the end of the pattern, a `|` or a `)`.
+    fn concatenation(&mut self, flags: &mut Flags) -> Result<Node, Error> {
+        let mut items: Vec<Node> = Vec::new();
+        // Whether the last item may be repeated: a flag group such as `(?i)` may not.
+        let mut repeatable = false;
+        loop {
+            self.skip_space(*flags);
+            let c = match self.peek() {
+                Some(c) => c,
+                None => break,
+            };
+            if c == 0x7C || c == 0x29 {
+                break;
+            }
+            if c == 0x2A || c == 0x2B || c == 0x3F || c == 0x7B {
+                if !repeatable {
+                    return Err(self.error(NOTHING_TO_REPEAT));
+                }
+                let (low, high) = if c == 0x7B {
+                    self.counted(*flags)?
+                } else {
+                    self.bump();
+                    if c == 0x2A {
+                        (0, None)
+                    } else if c == 0x2B {
+                        (1, None)
+                    } else {
+                        (0, Some(1))
+                    }
+                };
+                let mut greedy = true;
+                if self.peek() == Some(0x3F) {
+                    self.bump();
+                    greedy = false;
+                }
+                if flags.swap_greed {
+                    greedy = !greedy;
+                }
+                let sub = match items.pop() {
+                    Some(n) => n,
+                    None => return Err(self.error(NOTHING_TO_REPEAT)),
+                };
+                items.push(Node::Repeat(low, high, greedy, Box::new(sub)));
+                continue;
+            }
+            if c == 0x28 {
+                match self.group(flags)? {
+                    Some(n) => {
+                        items.push(n);
+                        repeatable = true;
+                    }
+                    None => {
+                        repeatable = false;
+                    }
+                }
+                continue;
+            }
+            let item = self.atom(*flags)?;
+            items.push(item);
+            repeatable = true;
+        }
+        let mut node = match items.pop() {
+            Some(n) => n,
+            None => Node::Empty,
+        };
+        while let Some(previous) = items.pop() {
+            node = Node::Cat(Box::new(previous), Box::new(node));
+        }
+        Ok(node)
+    }
+
+    /// A decimal number, for a counted repetition.
+    fn decimal(&mut self, flags: Flags) -> Result<u32, Error> {
+        self.skip_space(flags);
+        let mut v: u32 = 0;
+        let mut digits = false;
+        while let Some(c) = self.peek() {
+            if 0x30 <= c && c <= 0x39 {
+                v = match v.checked_mul(10) {
+                    Some(x) => match x.checked_add(c - 0x30) {
+                        Some(y) => y,
+                        None => return Err(self.error(BAD_COUNT)),
+                    },
+                    None => return Err(self.error(BAD_COUNT)),
+                };
+                digits = true;
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        if !digits {
+            return Err(self.error(BAD_COUNT));
+        }
+        self.skip_space(flags);
+        Ok(v)
+    }
+
+    /// `{n}`, `{n,}` or `{n,m}`.
+    fn counted(&mut self, flags: Flags) -> Result<(u32, Option<u32>), Error> {
+        self.bump();
+        if self.peek().is_none() {
+            return Err(self.error(UNEXPECTED_END));
+        }
+        let low = self.decimal(flags)?;
+        let mut high = Some(low);
+        if self.peek() == Some(0x2C) {
+            self.bump();
+            self.skip_space(flags);
+            if self.peek() == Some(0x7D) {
+                high = None;
+            } else {
+                high = Some(self.decimal(flags)?);
+            }
+        }
+        if self.peek() != Some(0x7D) {
+            if self.peek().is_none() {
+                return Err(self.error(UNEXPECTED_END));
+            }
+            return Err(self.error(BAD_COUNT));
+        }
+        self.bump();
+        if let Some(h) = high {
+            if low > h {
+                return Err(self.error(BAD_COUNT));
+            }
+        }
+        Ok((low, high))
+    }
+
+    /// A group, `(` to `)`. A group of flags alone, such as `(?i)`, changes the flags and gives nothing.
+    fn group(&mut self, flags: &mut Flags) -> Result<Option<Node>, Error> {
+        self.bump();
+        let mut inner = *flags;
+        let mut capture = false;
+        if self.peek() == Some(0x3F) {
+            self.bump();
+            let named = if self.peek() == Some(0x50) && self.peek_at(1) == Some(0x3C) {
+                self.bump();
+                self.bump();
+                true
+            } else if self.peek() == Some(0x3C) {
+                if self.peek_at(1) == Some(0x3D) || self.peek_at(1) == Some(0x21) {
+                    return Err(self.error(UNSUPPORTED));
+                }
+                self.bump();
+                true
+            } else {
+                false
+            };
+            if named {
+                let name = self.group_name()?;
+                let mut k: usize = 0;
+                while k < self.names.len() {
+                    if let Some(other) = self.names.get(k) {
+                        if other.as_slice() == name.as_slice() {
+                            return Err(self.error(BAD_NAME));
+                        }
+                    }
+                    k += 1;
+                }
+                self.names.push(name);
+                capture = true;
+            } else {
+                if self.peek() == Some(0x3D) || self.peek() == Some(0x21) {
+                    return Err(self.error(UNSUPPORTED));
+                }
+                let ended = self.flag_list(&mut inner)?;
+                if ended {
+                    *flags = inner;
+                    return Ok(None);
+                }
+            }
+        } else {
+            capture = true;
+            self.names.push(Vec::new());
+        }
+        self.enter()?;
+        let index = if capture {
+            self.groups = self.groups.saturating_add(1);
+            self.groups
+        } else {
+            0
+        };
+        let sub = self.alternation(&mut inner)?;
+        if self.peek() != Some(0x29) {
+            return Err(self.error(UNBALANCED));
+        }
+        self.bump();
+        self.leave();
+        if capture {
+            Ok(Some(Node::Group(index, Box::new(sub))))
+        } else {
+            Ok(Some(sub))
+        }
+    }
+
+    /// The name of a group, up to its `>`.
+    fn group_name(&mut self) -> Result<Vec<u32>, Error> {
+        let mut name: Vec<u32> = Vec::new();
+        loop {
+            let c = match self.peek() {
+                Some(c) => c,
+                None => return Err(self.error(UNEXPECTED_END)),
+            };
+            if c == 0x3E {
+                break;
+            }
+            if !is_name_char(c, name.is_empty()) {
+                return Err(self.error(BAD_NAME));
+            }
+            name.push(c);
+            self.bump();
+        }
+        if name.is_empty() {
+            return Err(self.error(BAD_NAME));
+        }
+        self.bump();
+        Ok(name)
+    }
+
+    /// Flags up to `)`, which ends the group and gives true, or `:`, which begins its pattern and gives false.
+    fn flag_list(&mut self, flags: &mut Flags) -> Result<bool, Error> {
+        let mut seen: u32 = 0;
+        let mut negated = false;
+        let mut dangling = false;
+        let mut any = false;
+        loop {
+            let c = match self.peek() {
+                Some(c) => c,
+                None => return Err(self.error(UNEXPECTED_END)),
+            };
+            if c == 0x29 || c == 0x3A {
+                if dangling {
+                    return Err(self.error(BAD_FLAG));
+                }
+                if !any && c == 0x29 {
+                    return Err(self.error(BAD_FLAG));
+                }
+                self.bump();
+                return Ok(c == 0x29);
+            }
+            if c == 0x2D {
+                if negated {
+                    return Err(self.error(BAD_FLAG));
+                }
+                negated = true;
+                dangling = true;
+                self.bump();
+                continue;
+            }
+            let bit: u32 = match c {
+                0x69 => 1,
+                0x6D => 2,
+                0x73 => 4,
+                0x55 => 8,
+                0x78 => 16,
+                0x52 => 32,
+                0x75 => 64,
+                _ => return Err(self.error(BAD_FLAG)),
+            };
+            if seen & bit != 0 {
+                return Err(self.error(BAD_FLAG));
+            }
+            seen |= bit;
+            let on = !negated;
+            if bit == 1 {
+                flags.case_insensitive = on;
+            } else if bit == 2 {
+                flags.multi_line = on;
+            } else if bit == 4 {
+                flags.dot_all = on;
+            } else if bit == 8 {
+                flags.swap_greed = on;
+            } else if bit == 16 {
+                flags.verbose = on;
+            } else if bit == 32 {
+                flags.crlf = on;
+            } else {
+                flags.unicode = on;
+            }
+            dangling = false;
+            any = true;
+            self.bump();
+        }
+    }
+
+    /// One character, class or assertion.
+    fn atom(&mut self, flags: Flags) -> Result<Node, Error> {
+        let c = match self.peek() {
+            Some(c) => c,
+            None => return Err(self.error(UNEXPECTED_END)),
+        };
+        if c == 0x2E {
+            self.bump();
+            let ranges = if flags.dot_all {
+                one(0, MAX_CHAR)
+            } else if flags.crlf {
+                negate(&[0x0A, 0x0A, 0x0D, 0x0D])
+            } else {
+                negate(&[0x0A, 0x0A])
+            };
+            if !flags.unicode {
+                return Err(self.error(INVALID_UTF8));
+            }
+            return Ok(Node::Class(ranges));
+        }
+        if c == 0x5E {
+            self.bump();
+            let kind = if !flags.multi_line { 0 } else if flags.crlf { 4 } else { 2 };
+            return Ok(Node::Look(kind));
+        }
+        if c == 0x24 {
+            self.bump();
+            let kind = if !flags.multi_line { 1 } else if flags.crlf { 5 } else { 3 };
+            return Ok(Node::Look(kind));
+        }
+        if c == 0x5B {
+            let ranges = self.class(flags)?;
+            return Ok(Node::Class(ranges));
+        }
+        if c == 0x29 {
+            return Err(self.error(UNBALANCED));
+        }
+        if c == 0x5C {
+            let e = self.escape(flags, false)?;
+            return match e {
+                Escaped::Lit(x) => self.literal(x, flags),
+                Escaped::Set(ranges) => Ok(Node::Class(ranges)),
+                Escaped::Assertion(kind) => Ok(Node::Look(kind)),
+            };
+        }
+        self.bump();
+        self.literal(c, flags)
+    }
+
+    fn literal(&self, c: u32, flags: Flags) -> Result<Node, Error> {
+        if flags.case_insensitive {
+            let folded = fold(&[c, c], flags.unicode);
+            return Ok(Node::Class(folded));
+        }
+        Ok(Node::Class(one(c, c)))
+    }
+
+    /// `n` hexadecimal digits, or any number in braces.
+    fn hex(&mut self, n: usize) -> Result<u32, Error> {
+        let mut v: u32 = 0;
+        if self.peek() == Some(0x7B) {
+            self.bump();
+            let mut digits = false;
+            loop {
+                let c = match self.peek() {
+                    Some(c) => c,
+                    None => return Err(self.error(UNEXPECTED_END)),
+                };
+                if c == 0x7D {
+                    self.bump();
+                    break;
+                }
+                let d = match hex_digit(c) {
+                    Some(d) => d,
+                    None => return Err(self.error(BAD_ESCAPE)),
+                };
+                if v > 0x10FFFF {
+                    return Err(self.error(BAD_ESCAPE));
+                }
+                v = v.saturating_mul(16).saturating_add(d);
+                digits = true;
+                self.bump();
+            }
+            if !digits || !is_scalar(v) {
+                return Err(self.error(BAD_ESCAPE));
+            }
+            return Ok(v);
+        }
+        let mut k: usize = 0;
+        while k < n {
+            let c = match self.peek() {
+                Some(c) => c,
+                None => return Err(self.error(UNEXPECTED_END)),
+            };
+            let d = match hex_digit(c) {
+                Some(d) => d,
+                None => return Err(self.error(BAD_ESCAPE)),
+            };
+            if v > 0x0FFF_FFFF {
+                return Err(self.error(BAD_ESCAPE));
+            }
+            v = v.saturating_mul(16).saturating_add(d);
+            self.bump();
+            k += 1;
+        }
+        if !is_scalar(v) {
+            return Err(self.error(BAD_ESCAPE));
+        }
+        Ok(v)
+    }
+
+    /// The class of `\d`, `\s` or `\w`, or of their capitals, after the flags.
+    fn perl(&self, letter: u32, flags: Flags) -> Result<Vec<u32>, Error> {
+        let lower = letter | 0x20;
+        let negated = letter < 0x60;
+        let base = if lower == 0x64 {
+            if flags.unicode { named(tables::DIGIT) } else { one(0x30, 0x39) }
+        } else if lower == 0x73 {
+            if flags.unicode { named(tables::SPACE) } else { ascii_space() }
+        } else {
+            if flags.unicode { unicode_word() } else { ascii_word() }
+        };
+        match finish_class(&base, negated, flags) {
+            Ok(r) => Ok(r),
+            Err(kind) => Err(self.error(kind)),
+        }
+    }
+
+    /// `\p{name}`, `\pN` and their negations.
+    fn property(&mut self, negated: bool, flags: Flags) -> Result<Vec<u32>, Error> {
+        let mut name: Vec<u32> = Vec::new();
+        let mut negated = negated;
+        match self.peek() {
+            None => return Err(self.error(UNEXPECTED_END)),
+            Some(0x7B) => {
+                self.bump();
+                if self.peek() == Some(0x5E) {
+                    self.bump();
+                    negated = !negated;
+                }
+                loop {
+                    let c = match self.peek() {
+                        Some(c) => c,
+                        None => return Err(self.error(UNEXPECTED_END)),
+                    };
+                    self.bump();
+                    if c == 0x7D {
+                        break;
+                    }
+                    name.push(c);
+                }
+            }
+            Some(c) => {
+                self.bump();
+                name.push(c);
+            }
+        }
+        if !flags.unicode {
+            return Err(self.error(INVALID_UTF8));
+        }
+        let class = match unicode_class(&name) {
+            Ok(r) => r,
+            Err(kind) => return Err(self.error(kind)),
+        };
+        Ok(fold_negate(&class, negated, flags))
+    }
+
+    /// An escape. In a class, only characters and classes are allowed.
+    fn escape(&mut self, flags: Flags, in_class: bool) -> Result<Escaped, Error> {
+        self.bump();
+        let c = match self.peek() {
+            Some(c) => c,
+            None => return Err(self.error(UNEXPECTED_END)),
+        };
+        if 0x30 <= c && c <= 0x39 {
+            return Err(self.error(UNSUPPORTED));
+        }
+        if is_escapable(c) {
+            self.bump();
+            return Ok(Escaped::Lit(c));
+        }
+        let simple: u32 = match c {
+            0x61 => 0x07,
+            0x66 => 0x0C,
+            0x74 => 0x09,
+            0x6E => 0x0A,
+            0x72 => 0x0D,
+            0x76 => 0x0B,
+            _ => 0xFFFF_FFFF,
+        };
+        if simple != 0xFFFF_FFFF {
+            self.bump();
+            return Ok(Escaped::Lit(simple));
+        }
+        if c == 0x78 || c == 0x75 || c == 0x55 {
+            self.bump();
+            let n = if c == 0x78 { 2 } else if c == 0x75 { 4 } else { 8 };
+            let v = self.hex(n)?;
+            return Ok(Escaped::Lit(v));
+        }
+        if c == 0x64 || c == 0x44 || c == 0x73 || c == 0x53 || c == 0x77 || c == 0x57 {
+            self.bump();
+            if in_class {
+                let lower = c | 0x20;
+                let base = if lower == 0x64 {
+                    if flags.unicode { named(tables::DIGIT) } else { one(0x30, 0x39) }
+                } else if lower == 0x73 {
+                    if flags.unicode { named(tables::SPACE) } else { ascii_space() }
+                } else {
+                    if flags.unicode { unicode_word() } else { ascii_word() }
+                };
+                let r = fold_negate(&base, c < 0x60, flags);
+                if !flags.unicode && !ascii_only(&r) {
+                    return Err(self.error(INVALID_UTF8));
+                }
+                return Ok(Escaped::Set(r));
+            }
+            let ranges = self.perl(c, flags)?;
+            return Ok(Escaped::Set(ranges));
+        }
+        if c == 0x70 || c == 0x50 {
+            self.bump();
+            let ranges = self.property(c == 0x50, flags)?;
+            return Ok(Escaped::Set(ranges));
+        }
+        if in_class {
+            return Err(self.error(BAD_ESCAPE));
+        }
+        let ascii_words = !flags.unicode;
+        if c == 0x41 {
+            self.bump();
+            return Ok(Escaped::Assertion(0));
+        }
+        if c == 0x7A {
+            self.bump();
+            return Ok(Escaped::Assertion(1));
+        }
+        if c == 0x42 {
+            self.bump();
+            return Ok(Escaped::Assertion(if ascii_words { 7 } else { 9 }));
+        }
+        if c == 0x3C {
+            self.bump();
+            return Ok(Escaped::Assertion(if ascii_words { 10 } else { 12 }));
+        }
+        if c == 0x3E {
+            self.bump();
+            return Ok(Escaped::Assertion(if ascii_words { 11 } else { 13 }));
+        }
+        if c == 0x62 {
+            self.bump();
+            let plain = if ascii_words { 6 } else { 8 };
+            if self.peek() != Some(0x7B) {
+                return Ok(Escaped::Assertion(plain));
+            }
+            let open = self.pos;
+            self.bump();
+            self.skip_space(flags);
+            let first = match self.peek() {
+                Some(x) => x,
+                None => return Err(self.error(UNEXPECTED_END)),
+            };
+            let valid = |x: u32| (0x41 <= x && x <= 0x5A) || (0x61 <= x && x <= 0x7A) || x == 0x2D;
+            if !valid(first) {
+                self.pos = open;
+                return Ok(Escaped::Assertion(plain));
+            }
+            let mut name: Vec<u32> = Vec::new();
+            while let Some(x) = self.peek() {
+                if !valid(x) {
+                    break;
+                }
+                name.push(x);
+                self.bump();
+                self.skip_space(flags);
+            }
+            if self.peek() != Some(0x7D) {
+                return Err(self.error(BAD_ESCAPE));
+            }
+            self.bump();
+            let kind = if same(&name, b"start") {
+                12
+            } else if same(&name, b"end") {
+                13
+            } else if same(&name, b"start-half") {
+                16
+            } else if same(&name, b"end-half") {
+                17
+            } else {
+                return Err(self.error(BAD_ESCAPE));
+            };
+            return Ok(Escaped::Assertion(if ascii_words { kind - 2 } else { kind }));
+        }
+        Err(self.error(BAD_ESCAPE))
+    }
+
+    /// A bracketed class, `[` to `]`, after the flags.
+    fn class(&mut self, flags: Flags) -> Result<Vec<u32>, Error> {
+        self.enter()?;
+        let (ranges, negated) = self.class_body(flags)?;
+        self.leave();
+        match finish_class(&ranges, negated, flags) {
+            Ok(r) => Ok(r),
+            Err(kind) => Err(self.error(kind)),
+        }
+    }
+
+    /// The inside of a class, from its `[`, before the flags: its ranges, and whether it is negated.
+    fn class_body(&mut self, flags: Flags) -> Result<(Vec<u32>, bool), Error> {
+        self.bump();
+        self.skip_space(flags);
+        let mut negated = false;
+        if self.peek() == Some(0x5E) {
+            self.bump();
+            negated = true;
+            self.skip_space(flags);
+        }
+        // The operands of `&&`, `--` and `~~` so far, joined from the left.
+        let mut result: Vec<u32> = Vec::new();
+        let mut operator: u32 = 0;
+        let mut current: Vec<u32> = Vec::new();
+        let mut first = true;
+        // Literal `-` runs at the start: `[-a]` and `[a-]`.
+        while self.peek() == Some(0x2D) {
+            current.push(0x2D);
+            current.push(0x2D);
+            self.bump();
+            self.skip_space(flags);
+            first = false;
+        }
+        if first && self.peek() == Some(0x5D) {
+            current.push(0x5D);
+            current.push(0x5D);
+            self.bump();
+            self.skip_space(flags);
+        }
+        let mut empty_operand = current.is_empty();
+        loop {
+            self.skip_space(flags);
+            let c = match self.peek() {
+                Some(c) => c,
+                None => return Err(self.error(UNEXPECTED_END)),
+            };
+            if c == 0x5D {
+                self.bump();
+                break;
+            }
+            let pair = self.peek_at(1);
+            let is_operator = (c == 0x26 && pair == Some(0x26))
+                || (c == 0x2D && pair == Some(0x2D))
+                || (c == 0x7E && pair == Some(0x7E));
+            if is_operator {
+                self.bump();
+                self.bump();
+                let left = canonical(&current);
+                result = if operator == 0 { left } else { combine(operator, &result, &left) };
+                operator = c;
+                current = Vec::new();
+                empty_operand = true;
+                continue;
+            }
+            if c == 0x5B {
+                if self.peek_at(1) == Some(0x3A) {
+                    if let Some(r) = self.maybe_ascii_class() {
+                        current.extend_from_slice(&r);
+                        empty_operand = false;
+                        continue;
+                    }
+                }
+                self.enter()?;
+                let (inner, inner_negated) = self.class_body(flags)?;
+                self.leave();
+                let r = fold_negate(&inner, inner_negated, flags);
+                if !flags.unicode && !ascii_only(&r) {
+                    return Err(self.error(INVALID_UTF8));
+                }
+                current.extend_from_slice(&r);
+                empty_operand = false;
+                continue;
+            }
+            // A character, or a range of two.
+            let lo = match self.class_char(flags)? {
+                Escaped::Lit(x) => x,
+                Escaped::Set(r) => {
+                    current.extend_from_slice(&r);
+                    empty_operand = false;
+                    continue;
+                }
+                Escaped::Assertion(_) => return Err(self.error(BAD_ESCAPE)),
+            };
+            self.skip_space(flags);
+            if self.peek() == Some(0x2D) && self.peek_at(1) != Some(0x5D) && self.peek_at(1) != Some(0x2D) {
+                self.bump();
+                self.skip_space(flags);
+                let hi = match self.class_char(flags)? {
+                    Escaped::Lit(x) => x,
+                    _ => return Err(self.error(BAD_CLASS)),
+                };
+                if lo > hi {
+                    return Err(self.error(BAD_CLASS));
+                }
+                current.push(lo);
+                current.push(hi);
+            } else {
+                current.push(lo);
+                current.push(lo);
+            }
+            empty_operand = false;
+        }
+        if operator != 0 && empty_operand {
+            return Err(self.error(BAD_CLASS));
+        }
+        let last = canonical(&current);
+        let all = if operator == 0 { last } else { combine(operator, &result, &last) };
+        Ok((all, negated))
+    }
+
+    /// A character of a class, or an escape there.
+    fn class_char(&mut self, flags: Flags) -> Result<Escaped, Error> {
+        let c = match self.peek() {
+            Some(c) => c,
+            None => return Err(self.error(UNEXPECTED_END)),
+        };
+        if c == 0x5C {
+            return self.escape(flags, true);
+        }
+        self.bump();
+        Ok(Escaped::Lit(c))
+    }
+
+    /// `[:name:]` or `[:^name:]`, if that is what follows; otherwise the position is kept.
+    fn maybe_ascii_class(&mut self) -> Option<Vec<u32>> {
+        let start = self.pos;
+        self.bump();
+        self.bump();
+        let mut negated = false;
+        if self.peek() == Some(0x5E) {
+            negated = true;
+            self.bump();
+        }
+        let mut name: Vec<u32> = Vec::new();
+        while let Some(c) = self.peek() {
+            if c == 0x3A {
+                break;
+            }
+            name.push(c);
+            self.bump();
+        }
+        if self.peek() != Some(0x3A) || self.peek_at(1) != Some(0x5D) {
+            self.pos = start;
+            return None;
+        }
+        self.bump();
+        self.bump();
+        match ascii_class(&name) {
+            Some(r) => Some(if negated { negate(&r) } else { r }),
+            None => {
+                self.pos = start;
+                None
+            }
+        }
+    }
+}
+
+fn combine(operator: u32, a: &[u32], b: &[u32]) -> Vec<u32> {
+    if operator == 0x26 {
+        intersect(a, b)
+    } else if operator == 0x2D {
+        difference(a, b)
+    } else {
+        symmetric_difference(a, b)
+    }
+}
+
+/// Parses a pattern, given as its characters: the tree, and the names of the groups from 1 on, empty for a group
+/// without a name.
+pub fn parse(pattern: &[u32]) -> Result<(Node, Vec<Vec<u32>>), Error> {
+    let mut chars: Vec<u32> = Vec::new();
+    chars.extend_from_slice(pattern);
+    let mut parser = Parser { chars: chars, pos: 0, groups: 0, names: Vec::new(), depth: 0 };
+    let mut flags = Flags {
+        case_insensitive: false,
+        multi_line: false,
+        dot_all: false,
+        swap_greed: false,
+        verbose: false,
+        crlf: false,
+        unicode: true,
+    };
+    let node = parser.alternation(&mut flags)?;
+    if parser.pos < parser.chars.len() {
+        return Err(parser.error(UNBALANCED));
+    }
+    Ok((node, parser.names))
+}

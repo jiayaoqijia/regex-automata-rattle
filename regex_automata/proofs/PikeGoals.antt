@@ -1,0 +1,523 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The goals of `pike`, each answered by a step of `proofs/Pike.antt`.
+
+from RattleGenerated.Prelude use ThisTarget, inl, inr, ◌≡◌
+mod PikeGoals ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use None, Option, Some, ⊤
+from Rattle.regex_automata.crate.needs use
+    pike-add-then-in_ranges-requires-clause-list-goal, pike-add-then-in_ranges-requires-clause-way-goal,
+    pike-in_bounds-prog-goal, pike-loop-k-init-goal, pike-loop-k-preserved-goal, pike-returns-clause-first-goal,
+    pike-returns-clause-none-goal, pike-returns-clause-reached-goal, pike-returns-clause-within-goal, pike-scan-init-goal, pike-scan-preserved-goal
+from Rattle.regex_automata.specs use AfterK, AtMost, Has, LoopK, PikeOk, ReadyInv, ScanInv, in_ranges
+from Rattle.regex_automata.crate.proofs.Add use elem_inst
+from Rattle.regex_automata.crate.proofs.Sizes use elem_get, false_true
+from Rattle.regex_automata.crate.proofs.Walks use walk_char
+from Rattle.regex_automata.crate.proofs.Pike use
+    char_inj, final_empty, final_end, k_add, k_end, k_init, k_match, k_same, match_not_char, next_pos, ready_add,
+    ready_skip, scan_init
+from Rattle.regex_automata.types use Char, Check, Inst, Match, Save, Split
+from native.Bool use eqb
+from native.List use get_elem?, get_or, get_or-eq_default, get_or-replicate, length, length-replicate, replicate
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- ---- Small facts
+
+abbrev tag : Inst → ℕ
+tag (Char _ _) = 0
+tag (Check _ _) = 1
+tag (Split _ _) = 2
+tag (Save _ _) = 3
+tag Match = 4
+
+pub is_none_true : (o : Option (ℕ × ℕ)) (b : Bool) → b ≡ elim o [ Some _ ↦ false | None ↦ true ] → b ≡ true → o ≡ None
+is_none_true None b e t = refl
+is_none_true (Some te) b e t = absurd (false_true (sym e ∙ t))
+
+pub is_none_false : (o : Option (ℕ × ℕ)) (b : Bool) → b ≡ elim o [ Some _ ↦ false | None ↦ true ] → b ≡ false
+    → (te : ℕ × ℕ) × (o ≡ Some te)
+is_none_false None b e f = absurd (false_true (sym f ∙ e))
+is_none_false (Some te) b e f = (te, refl)
+
+pub is_some_true : (o : Option (ℕ × ℕ)) (b : Bool) → b ≡ elim o [ Some _ ↦ true | None ↦ false ] → b ≡ true
+    → (te : ℕ × ℕ) × (o ≡ Some te)
+is_some_true None b e t = absurd (false_true (sym e ∙ t))
+is_some_true (Some te) b e t = (te, refl)
+
+pub eqb_zero : (n : ℕ) (b : Bool) → b ≡ eqb n 0 → b ≡ true → n ≡ 0
+eqb_zero n b e t = let h : eqb n 0 ≡ true = sym e ∙ t in grind
+
+pub rep_zero : (n p : ℕ) → get_or (replicate n zero) p zero ≡ zero
+rep_zero n p =
+    let cases : (p < n) ⊎ (n ≤ p) = omega in
+    elim cases [
+      | inl lt ↦ get_or-replicate zero zero {i = p} n lt
+      | inr ge ↦ get_or-eq_default (replicate n zero) zero (rw (length-replicate n zero) ge)
+    ]
+
+-- ---- The goals
+
+pub pike-scan-init {𝓁} : pike-scan-init-goal {𝓁}
+pike-scan-init known =
+    let prog = known.args.prog.now in
+    let text = known.args.text.now in
+    let marks = known.vec!from_zero-marks.result in
+    let n = known.len-n.result in
+    let l : length marks ≡ length prog = known.vec!from_zero-marks.ensures.len ∙ known.len-n.ensures.value in
+    let z : (p : ℕ) → get_or marks p 0 ≡ 0 =
+      λ p. ap (λ m. get_or m p 0) known.vec!from_zero-marks.ensures.elements ∙ rep_zero n p in
+    rw (known.new-cur.ensures.value, known.new-cur_s.ensures.value, known.new-nxt.ensures.value,
+        known.new-nxt_s.ensures.value, known.new-stack.ensures.value)
+      (scan_init prog text marks l z)
+
+pub pike-loop-k-init {𝓁} : pike-loop-k-init-goal {𝓁}
+pike-loop-k-init known =
+    let prog = known.args.prog.now in
+    let text = known.args.text.now in
+    let ready : ReadyInv prog text known.scan.at known.if-is_none.marks known.if-is_none.cur known.if-is_none.cur_s
+        known.scan.nxt known.scan.nxt_s known.if-is_none.stack known.scan.found known.if-is_none.steps =
+      elim known.if-is_none.branch [
+        | inl way ↦
+          let fn = is_none_true known.scan.found known.is_none.result known.is_none.ensures.value way.if-is_none.is in
+          let inv = subst (λ f. ScanInv prog text known.scan.at known.scan.marks known.scan.cur known.scan.cur_s
+              known.scan.nxt known.scan.nxt_s known.scan.stack f known.scan.steps) fn known.scan.invariant in
+          let a = way.add.ensures in
+          let r = ready_add prog text known.scan.at known.scan.marks known.scan.cur known.scan.cur_s known.scan.nxt
+              known.scan.nxt_s known.scan.stack known.scan.steps way.borrow-add.new way.borrow-add-then-is_none.new
+              way.borrow-add-then-is_none-2.new way.borrow-add-then-is_none-3.new way.borrow-add-then-is_none-4.new inv
+              a.list.0 a.list.1 a.list.2 a.kept.0 a.kept.1 a.added a.counted in
+          rw (way.marks-is, way.cur-is, way.cur_s-is, way.stack-is, way.steps-is, fn) r
+        | inr way ↦
+          let fs = is_none_false known.scan.found known.is_none.result known.is_none.ensures.value way.if-is_none.is in
+          let inv = subst (λ f. ScanInv prog text known.scan.at known.scan.marks known.scan.cur known.scan.cur_s
+              known.scan.nxt known.scan.nxt_s known.scan.stack f known.scan.steps) fs.1 known.scan.invariant in
+          let r = ready_skip prog text known.scan.at known.scan.marks known.scan.cur known.scan.cur_s known.scan.nxt
+              known.scan.nxt_s known.scan.stack fs.0 known.scan.steps inv in
+          rw (way.marks-is, way.cur-is, way.cur_s-is, way.stack-is, way.steps-is, fs.1) r
+      ] in
+    k_init prog text known.scan.at known.if-is_none.marks known.if-is_none.cur known.if-is_none.cur_s known.scan.nxt
+      known.scan.nxt_s known.if-is_none.stack known.scan.found known.if-is_none.steps ready
+
+pub pike-in_bounds-prog {𝓁} : pike-in_bounds-prog-goal {𝓁}
+pike-in_bounds-prog known =
+    let k = known.loop-k.k in
+    let ev = elem_get known.if-is_none.cur k known.element-value.value
+      (subst (λ m. get_elem? m k ≡ Some known.element-value.value) known.deref-p.ensures.value known.element-value.is) in
+    let lkk : k < length known.if-is_none.cur = omega (known.loop-k-test.is, known.len.ensures.value) in
+    rw (sym ev) (known.loop-k.invariant.4 k lkk)
+
+pub pike-add-then-in_ranges-requires-clause-list {𝓁} : pike-add-then-in_ranges-requires-clause-list-goal {𝓁}
+pike-add-then-in_ranges-requires-clause-list known =
+    let k = known.loop-k.k in
+    let inv = known.loop-k.invariant in
+    let ev2 = elem_get known.if-is_none.cur_s k known.element-value-2.value
+      (subst (λ m. get_elem? m k ≡ Some known.element-value-2.value) known.deref-then-in_ranges.ensures.value
+        known.element-value-2.is) in
+    let lkk : k < length known.if-is_none.cur = omega (known.loop-k-test.is, known.len.ensures.value) in
+    (inv.11, rw (sym ev2) (inv.14 k omega lkk))
+
+pub pike-add-then-in_ranges-requires-clause-way {𝓁} : pike-add-then-in_ranges-requires-clause-way-goal {𝓁}
+pike-add-then-in_ranges-requires-clause-way known =
+    let prog = known.args.prog.now in
+    let text = known.args.text.now in
+    let at = known.scan.at in
+    let k = known.loop-k.k in
+    let inv = known.loop-k.invariant in
+    let ev = elem_get known.if-is_none.cur k known.element-value.value
+      (subst (λ m. get_elem? m k ≡ Some known.element-value.value) known.deref-p.ensures.value known.element-value.is) in
+    let ev2 = elem_get known.if-is_none.cur_s k known.element-value-2.value
+      (subst (λ m. get_elem? m k ≡ Some known.element-value-2.value) known.deref-then-in_ranges.ensures.value
+        known.element-value-2.is) in
+    let lkk : k < length known.if-is_none.cur = omega (known.loop-k-test.is, known.len.ensures.value) in
+    let r0 = known.in-Char.field-0 in
+    let nx0 = known.in-Char.field-1 in
+    let ec : get_or prog (get_or known.if-is_none.cur k 0) Match ≡ Char r0 nx0 =
+      ap (λ y. get_or prog y Match) ev ∙ elem_inst prog known.element-value.value known.element-prog.value
+        known.element-prog.is ∙ known.in-Char.is in
+    let lt0 : at < length text = omega (known.if-at-len.is, known.len-in-Char.ensures.value) in
+    let et = elem_get text at known.element-text.value known.element-text.is in
+    let g : in_ranges known.deref-then-at-len.result.now known.element-text.value ≡ true =
+      sym known.in_ranges.ensures.value ∙ known.if-in_ranges.is in
+    let hit : in_ranges r0 (get_or text at 0) ≡ true =
+      rw (sym known.deref-then-at-len.ensures.value, et) g in
+    let rch = inv.5 k lkk in
+    rw (sym ev2) (walk_char prog text (get_or known.if-is_none.cur_s k 0) (get_or known.if-is_none.cur k 0) at rch.0 r0 nx0
+      rch.1 ec lt0 hit)
+
+pub pike-loop-k-preserved {𝓁} : pike-loop-k-preserved-goal {𝓁}
+pike-loop-k-preserved known =
+    let prog = known.args.prog.now in
+    let text = known.args.text.now in
+    let at = known.scan.at in
+    let k = known.loop-k.k in
+    let cur = known.if-is_none.cur in
+    let cur_s = known.if-is_none.cur_s in
+    let inv = known.loop-k.invariant in
+    let ev = elem_get cur k known.element-value.value
+      (subst (λ m. get_elem? m k ≡ Some known.element-value.value) known.deref-p.ensures.value known.element-value.is) in
+    let lkk : k < length cur = omega (known.loop-k-test.is, known.len.ensures.value) in
+    let ep : get_or prog (get_or cur k 0) Match ≡ known.element-prog.value =
+      ap (λ y. get_or prog y Match) ev ∙ elem_inst prog known.element-value.value known.element-prog.value
+        known.element-prog.is in
+    elim known.match-prog.branch [
+      | inl way ↦
+        let r0 = way.in-Char.field-0 in
+        let nx0 = way.in-Char.field-1 in
+        let ec : get_or prog (get_or cur k 0) Match ≡ Char r0 nx0 = ep ∙ way.in-Char.is in
+        let nm : get_or prog (get_or cur k 0) Match ≢ Match = λ m. match_not_char r0 nx0 (sym m ∙ ec) in
+        elim way.if-at-len.branch [
+          | inl w2 ↦
+            let lt0 : at < length text = omega (w2.if-at-len.is, way.len-in-Char.ensures.value) in
+            let et = elem_get text at w2.element-text.value w2.element-text.is in
+            elim w2.if-in_ranges.branch [
+              | inl w3 ↦
+                let ev2 = elem_get cur_s k w3.element-value-2.value
+                  (subst (λ m. get_elem? m k ≡ Some w3.element-value-2.value) w3.deref-then-in_ranges.ensures.value
+                    w3.element-value-2.is) in
+                let a = w3.add-then-in_ranges.ensures in
+                rw (known.k.is, way.marks-is, way.nxt-is, way.nxt_s-is, way.stack-is, way.steps-is, w2.marks-is,
+                    w2.nxt-is, w2.nxt_s-is, w2.stack-is, w2.steps-is, w3.marks-is, w3.nxt-is, w3.nxt_s-is, w3.stack-is,
+                    w3.steps-is)
+                  (k_add prog text at k known.loop-k.marks cur cur_s known.loop-k.nxt known.loop-k.nxt_s known.loop-k.stack
+                    known.scan.found known.loop-k.steps w3.borrow-add-then-in_ranges.new w3.borrow-add-then-in_ranges-2.new
+                    w3.borrow-add-then-in_ranges-3.new w3.borrow-add-then-in_ranges-4.new w3.borrow-add-then-in_ranges-5.new
+                    r0 nx0 inv lkk ec lt0 a.list.0 a.list.1
+                    (subst (λ v. AtMost w3.borrow-add-then-in_ranges-3.new v) (sym ev2) a.list.2) a.kept.0 a.kept.1
+                    (λ lt. subst (λ v. Has w3.borrow-add-then-in_ranges-2.new w3.borrow-add-then-in_ranges-3.new nx0 v)
+                      (sym ev2) (a.added lt))
+                    a.counted)
+              | inr w3 ↦
+                let g : in_ranges w2.deref-then-at-len.result.now w2.element-text.value ≡ false =
+                  sym w2.in_ranges.ensures.value ∙ w3.if-in_ranges.is in
+                let miss : in_ranges r0 (get_or text at 0) ≡ false = rw (sym w2.deref-then-at-len.ensures.value, et) g in
+                rw (known.k.is, way.marks-is, way.nxt-is, way.nxt_s-is, way.stack-is, way.steps-is, w2.marks-is,
+                    w2.nxt-is, w2.nxt_s-is, w2.stack-is, w2.steps-is, w3.marks-is, w3.nxt-is, w3.nxt_s-is, w3.stack-is,
+                    w3.steps-is)
+                  (k_same prog text at k known.loop-k.marks cur cur_s known.loop-k.nxt known.loop-k.nxt_s
+                    known.loop-k.stack known.scan.found known.loop-k.steps inv lkk nm
+                    (λ r nx e lt hit.
+                      let i = char_inj r r0 nx nx0 (sym e ∙ ec) in
+                      false_true (sym miss ∙ subst (λ rr. in_ranges rr (get_or text at 0) ≡ true) i.0 hit)))
+            ]
+          | inr w2 ↦
+            rw (known.k.is, way.marks-is, way.nxt-is, way.nxt_s-is, way.stack-is, way.steps-is, w2.marks-is,
+                w2.nxt-is, w2.nxt_s-is, w2.stack-is, w2.steps-is)
+              (k_same prog text at k known.loop-k.marks cur cur_s known.loop-k.nxt known.loop-k.nxt_s
+                known.loop-k.stack known.scan.found known.loop-k.steps inv lkk nm
+                (λ r nx e lt hit. absurd (omega (lt, w2.if-at-len.is, way.len-in-Char.ensures.value))))
+        ]
+      | inr way ↦
+        let x = known.element-prog.value in
+        let other : (tag x ≡ 1) ⊎ (tag x ≡ 2) ⊎ (tag x ≡ 3) =
+          elim way.in_default.is [
+            | inl c ↦ inl (ap tag c.is)
+            | inr (inl s) ↦ inr (inl (ap tag s.is))
+            | inr (inr s) ↦ inr (inr (ap tag s.is))
+          ] in
+        let tg : (y : Inst) → get_or prog (get_or cur k 0) Match ≡ y → tag y ≡ tag x = λ y e. ap tag (sym e ∙ ep) in
+        rw (known.k.is, way.marks-is, way.nxt-is, way.nxt_s-is, way.stack-is, way.steps-is)
+          (k_same prog text at k known.loop-k.marks cur cur_s known.loop-k.nxt known.loop-k.nxt_s known.loop-k.stack
+            known.scan.found known.loop-k.steps inv lkk
+            (λ m. let t = tg Match m in absurd (omega (t, other)))
+            (λ r nx e lt hit. let t = tg (Char r nx) e in absurd (omega (t, other))))
+    ]
+
+pub pike-scan-preserved {𝓁} : pike-scan-preserved-goal {𝓁}
+pike-scan-preserved known =
+    let prog = known.args.prog.now in
+    let text = known.args.text.now in
+    let after : AfterK prog text known.scan.at known.loop-k.marks known.loop-k.nxt known.loop-k.nxt_s known.loop-k.stack
+        known.after-loop-k.found known.loop-k.steps =
+      elim known.after-loop-k.branch [
+        | inl w ↦
+          let ev = elem_get known.if-is_none.cur known.loop-k.k w.element-value.value
+            (subst (λ m. get_elem? m known.loop-k.k ≡ Some w.element-value.value) w.deref-p.ensures.value w.element-value.is) in
+          let ev2 = elem_get known.if-is_none.cur_s known.loop-k.k w.element-value-2.value
+            (subst (λ m. get_elem? m known.loop-k.k ≡ Some w.element-value-2.value) w.deref.ensures.value w.element-value-2.is) in
+          let me : get_or prog (get_or known.if-is_none.cur known.loop-k.k 0) Match ≡ Match =
+            ap (λ y. get_or prog y Match) ev ∙ elem_inst prog w.element-value.value w.element-prog.value w.element-prog.is
+              ∙ w.in-Match.is in
+          let lkk : known.loop-k.k < length known.if-is_none.cur = omega (w.loop-k-test.is, known.len.ensures.value) in
+          rw (w.found-is, sym ev2)
+            (k_match prog text known.scan.at known.loop-k.k known.loop-k.marks known.if-is_none.cur known.if-is_none.cur_s
+              known.loop-k.nxt known.loop-k.nxt_s known.loop-k.stack known.scan.found known.loop-k.steps known.loop-k.invariant lkk me)
+        | inr w ↦
+          rw (w.found-is)
+            (k_end prog text known.scan.at known.loop-k.k known.loop-k.marks known.if-is_none.cur known.if-is_none.cur_s
+              known.loop-k.nxt known.loop-k.nxt_s known.loop-k.stack known.scan.found known.loop-k.steps known.loop-k.invariant
+              (omega (w.loop-k-test.is, known.len.ensures.value)))
+      ] in
+    let lt : known.scan.at < length text =
+      let le = after.0 in
+      let ne : known.scan.at ≡ length text → ⊥ = λ e. known.if-at-len-2.is (e ∙ sym known.len-2.ensures.value) in
+      let cases : (known.scan.at < length text) ⊎ (known.scan.at ≡ length text) = omega in
+      elim cases [
+        | inl ok ↦ ok
+        | inr e ↦ absurd (ne e)
+      ] in
+    rw (known.swap.ensures.value, known.swap-2.ensures.value, known.clear.ensures.empties, known.clear-2.ensures.empties,
+        known.at.is)
+      (next_pos prog text known.scan.at known.loop-k.marks known.loop-k.nxt known.loop-k.nxt_s known.loop-k.stack
+        known.after-loop-k.found known.loop-k.steps after lt)
+
+pub pike-returns-clause-reached {𝓁} : pike-returns-clause-reached-goal {𝓁}
+pike-returns-clause-reached known =
+    let prog = known.args.prog.now in
+    let text = known.args.text.now in
+    let ready : ReadyInv prog text known.scan.at known.if-is_none.marks known.if-is_none.cur known.if-is_none.cur_s
+        known.scan.nxt known.scan.nxt_s known.if-is_none.stack known.scan.found known.if-is_none.steps =
+      elim known.if-is_none.branch [
+        | inl way ↦
+          let fn = is_none_true known.scan.found known.is_none.result known.is_none.ensures.value way.if-is_none.is in
+          let inv = subst (λ f. ScanInv prog text known.scan.at known.scan.marks known.scan.cur known.scan.cur_s
+              known.scan.nxt known.scan.nxt_s known.scan.stack f known.scan.steps) fn known.scan.invariant in
+          let a = way.add.ensures in
+          let r = ready_add prog text known.scan.at known.scan.marks known.scan.cur known.scan.cur_s known.scan.nxt
+              known.scan.nxt_s known.scan.stack known.scan.steps way.borrow-add.new way.borrow-add-then-is_none.new
+              way.borrow-add-then-is_none-2.new way.borrow-add-then-is_none-3.new way.borrow-add-then-is_none-4.new inv
+              a.list.0 a.list.1 a.list.2 a.kept.0 a.kept.1 a.added a.counted in
+          rw (way.marks-is, way.cur-is, way.cur_s-is, way.stack-is, way.steps-is, fn) r
+        | inr way ↦
+          let fs = is_none_false known.scan.found known.is_none.result known.is_none.ensures.value way.if-is_none.is in
+          let inv = subst (λ f. ScanInv prog text known.scan.at known.scan.marks known.scan.cur known.scan.cur_s
+              known.scan.nxt known.scan.nxt_s known.scan.stack f known.scan.steps) fs.1 known.scan.invariant in
+          let r = ready_skip prog text known.scan.at known.scan.marks known.scan.cur known.scan.cur_s known.scan.nxt
+              known.scan.nxt_s known.scan.stack fs.0 known.scan.steps inv in
+          rw (way.marks-is, way.cur-is, way.cur_s-is, way.stack-is, way.steps-is, fs.1) r
+      ] in
+    let ok : PikeOk prog text known.after-scan.found known.after-scan.steps =
+      elim known.after-scan.branch [
+        | inl way ↦
+          let fs = is_some_true known.scan.found way.is_some.result way.is_some.ensures.value way.if-is_some.is in
+          let empty = eqb_zero (length known.if-is_none.cur) known.is_empty.result known.is_empty.ensures.value way.if-is_empty.is in
+          let r = subst (λ f. ReadyInv prog text known.scan.at known.if-is_none.marks known.if-is_none.cur
+              known.if-is_none.cur_s known.scan.nxt known.scan.nxt_s known.if-is_none.stack f known.if-is_none.steps)
+            fs.1 ready in
+          rw (way.found-is, way.steps-is, fs.1)
+            (final_empty prog text known.scan.at known.if-is_none.marks known.if-is_none.cur known.if-is_none.cur_s
+              known.scan.nxt known.scan.nxt_s known.if-is_none.stack fs.0 known.if-is_none.steps r empty)
+        | inr way ↦
+    let after : AfterK prog text known.scan.at way.loop-k.marks way.loop-k.nxt way.loop-k.nxt_s way.loop-k.stack
+        way.after-loop-k.found way.loop-k.steps =
+      elim way.after-loop-k.branch [
+        | inl w ↦
+          let ev = elem_get known.if-is_none.cur way.loop-k.k w.element-value.value
+            (subst (λ m. get_elem? m way.loop-k.k ≡ Some w.element-value.value) w.deref-p.ensures.value w.element-value.is) in
+          let ev2 = elem_get known.if-is_none.cur_s way.loop-k.k w.element-value-2.value
+            (subst (λ m. get_elem? m way.loop-k.k ≡ Some w.element-value-2.value) w.deref.ensures.value w.element-value-2.is) in
+          let me : get_or prog (get_or known.if-is_none.cur way.loop-k.k 0) Match ≡ Match =
+            ap (λ y. get_or prog y Match) ev ∙ elem_inst prog w.element-value.value w.element-prog.value w.element-prog.is
+              ∙ w.in-Match.is in
+          let lkk : way.loop-k.k < length known.if-is_none.cur = omega (w.loop-k-test.is, way.len.ensures.value) in
+          rw (w.found-is, sym ev2)
+            (k_match prog text known.scan.at way.loop-k.k way.loop-k.marks known.if-is_none.cur known.if-is_none.cur_s
+              way.loop-k.nxt way.loop-k.nxt_s way.loop-k.stack known.scan.found way.loop-k.steps way.loop-k.invariant lkk me)
+        | inr w ↦
+          rw (w.found-is)
+            (k_end prog text known.scan.at way.loop-k.k way.loop-k.marks known.if-is_none.cur known.if-is_none.cur_s
+              way.loop-k.nxt way.loop-k.nxt_s way.loop-k.stack known.scan.found way.loop-k.steps way.loop-k.invariant
+              (omega (w.loop-k-test.is, way.len.ensures.value)))
+      ] in
+          rw (way.found-is, way.steps-is)
+            (final_end prog text known.scan.at way.loop-k.marks way.loop-k.nxt way.loop-k.nxt_s way.loop-k.stack
+              way.after-loop-k.found way.loop-k.steps after (way.if-at-len-2.is ∙ way.len-2.ensures.value))
+      ] in
+    ok.0
+
+pub pike-returns-clause-first {𝓁} : pike-returns-clause-first-goal {𝓁}
+pike-returns-clause-first known =
+    let prog = known.args.prog.now in
+    let text = known.args.text.now in
+    let ready : ReadyInv prog text known.scan.at known.if-is_none.marks known.if-is_none.cur known.if-is_none.cur_s
+        known.scan.nxt known.scan.nxt_s known.if-is_none.stack known.scan.found known.if-is_none.steps =
+      elim known.if-is_none.branch [
+        | inl way ↦
+          let fn = is_none_true known.scan.found known.is_none.result known.is_none.ensures.value way.if-is_none.is in
+          let inv = subst (λ f. ScanInv prog text known.scan.at known.scan.marks known.scan.cur known.scan.cur_s
+              known.scan.nxt known.scan.nxt_s known.scan.stack f known.scan.steps) fn known.scan.invariant in
+          let a = way.add.ensures in
+          let r = ready_add prog text known.scan.at known.scan.marks known.scan.cur known.scan.cur_s known.scan.nxt
+              known.scan.nxt_s known.scan.stack known.scan.steps way.borrow-add.new way.borrow-add-then-is_none.new
+              way.borrow-add-then-is_none-2.new way.borrow-add-then-is_none-3.new way.borrow-add-then-is_none-4.new inv
+              a.list.0 a.list.1 a.list.2 a.kept.0 a.kept.1 a.added a.counted in
+          rw (way.marks-is, way.cur-is, way.cur_s-is, way.stack-is, way.steps-is, fn) r
+        | inr way ↦
+          let fs = is_none_false known.scan.found known.is_none.result known.is_none.ensures.value way.if-is_none.is in
+          let inv = subst (λ f. ScanInv prog text known.scan.at known.scan.marks known.scan.cur known.scan.cur_s
+              known.scan.nxt known.scan.nxt_s known.scan.stack f known.scan.steps) fs.1 known.scan.invariant in
+          let r = ready_skip prog text known.scan.at known.scan.marks known.scan.cur known.scan.cur_s known.scan.nxt
+              known.scan.nxt_s known.scan.stack fs.0 known.scan.steps inv in
+          rw (way.marks-is, way.cur-is, way.cur_s-is, way.stack-is, way.steps-is, fs.1) r
+      ] in
+    let ok : PikeOk prog text known.after-scan.found known.after-scan.steps =
+      elim known.after-scan.branch [
+        | inl way ↦
+          let fs = is_some_true known.scan.found way.is_some.result way.is_some.ensures.value way.if-is_some.is in
+          let empty = eqb_zero (length known.if-is_none.cur) known.is_empty.result known.is_empty.ensures.value way.if-is_empty.is in
+          let r = subst (λ f. ReadyInv prog text known.scan.at known.if-is_none.marks known.if-is_none.cur
+              known.if-is_none.cur_s known.scan.nxt known.scan.nxt_s known.if-is_none.stack f known.if-is_none.steps)
+            fs.1 ready in
+          rw (way.found-is, way.steps-is, fs.1)
+            (final_empty prog text known.scan.at known.if-is_none.marks known.if-is_none.cur known.if-is_none.cur_s
+              known.scan.nxt known.scan.nxt_s known.if-is_none.stack fs.0 known.if-is_none.steps r empty)
+        | inr way ↦
+    let after : AfterK prog text known.scan.at way.loop-k.marks way.loop-k.nxt way.loop-k.nxt_s way.loop-k.stack
+        way.after-loop-k.found way.loop-k.steps =
+      elim way.after-loop-k.branch [
+        | inl w ↦
+          let ev = elem_get known.if-is_none.cur way.loop-k.k w.element-value.value
+            (subst (λ m. get_elem? m way.loop-k.k ≡ Some w.element-value.value) w.deref-p.ensures.value w.element-value.is) in
+          let ev2 = elem_get known.if-is_none.cur_s way.loop-k.k w.element-value-2.value
+            (subst (λ m. get_elem? m way.loop-k.k ≡ Some w.element-value-2.value) w.deref.ensures.value w.element-value-2.is) in
+          let me : get_or prog (get_or known.if-is_none.cur way.loop-k.k 0) Match ≡ Match =
+            ap (λ y. get_or prog y Match) ev ∙ elem_inst prog w.element-value.value w.element-prog.value w.element-prog.is
+              ∙ w.in-Match.is in
+          let lkk : way.loop-k.k < length known.if-is_none.cur = omega (w.loop-k-test.is, way.len.ensures.value) in
+          rw (w.found-is, sym ev2)
+            (k_match prog text known.scan.at way.loop-k.k way.loop-k.marks known.if-is_none.cur known.if-is_none.cur_s
+              way.loop-k.nxt way.loop-k.nxt_s way.loop-k.stack known.scan.found way.loop-k.steps way.loop-k.invariant lkk me)
+        | inr w ↦
+          rw (w.found-is)
+            (k_end prog text known.scan.at way.loop-k.k way.loop-k.marks known.if-is_none.cur known.if-is_none.cur_s
+              way.loop-k.nxt way.loop-k.nxt_s way.loop-k.stack known.scan.found way.loop-k.steps way.loop-k.invariant
+              (omega (w.loop-k-test.is, way.len.ensures.value)))
+      ] in
+          rw (way.found-is, way.steps-is)
+            (final_end prog text known.scan.at way.loop-k.marks way.loop-k.nxt way.loop-k.nxt_s way.loop-k.stack
+              way.after-loop-k.found way.loop-k.steps after (way.if-at-len-2.is ∙ way.len-2.ensures.value))
+      ] in
+    ok.1
+
+pub pike-returns-clause-none {𝓁} : pike-returns-clause-none-goal {𝓁}
+pike-returns-clause-none known =
+    let prog = known.args.prog.now in
+    let text = known.args.text.now in
+    let ready : ReadyInv prog text known.scan.at known.if-is_none.marks known.if-is_none.cur known.if-is_none.cur_s
+        known.scan.nxt known.scan.nxt_s known.if-is_none.stack known.scan.found known.if-is_none.steps =
+      elim known.if-is_none.branch [
+        | inl way ↦
+          let fn = is_none_true known.scan.found known.is_none.result known.is_none.ensures.value way.if-is_none.is in
+          let inv = subst (λ f. ScanInv prog text known.scan.at known.scan.marks known.scan.cur known.scan.cur_s
+              known.scan.nxt known.scan.nxt_s known.scan.stack f known.scan.steps) fn known.scan.invariant in
+          let a = way.add.ensures in
+          let r = ready_add prog text known.scan.at known.scan.marks known.scan.cur known.scan.cur_s known.scan.nxt
+              known.scan.nxt_s known.scan.stack known.scan.steps way.borrow-add.new way.borrow-add-then-is_none.new
+              way.borrow-add-then-is_none-2.new way.borrow-add-then-is_none-3.new way.borrow-add-then-is_none-4.new inv
+              a.list.0 a.list.1 a.list.2 a.kept.0 a.kept.1 a.added a.counted in
+          rw (way.marks-is, way.cur-is, way.cur_s-is, way.stack-is, way.steps-is, fn) r
+        | inr way ↦
+          let fs = is_none_false known.scan.found known.is_none.result known.is_none.ensures.value way.if-is_none.is in
+          let inv = subst (λ f. ScanInv prog text known.scan.at known.scan.marks known.scan.cur known.scan.cur_s
+              known.scan.nxt known.scan.nxt_s known.scan.stack f known.scan.steps) fs.1 known.scan.invariant in
+          let r = ready_skip prog text known.scan.at known.scan.marks known.scan.cur known.scan.cur_s known.scan.nxt
+              known.scan.nxt_s known.scan.stack fs.0 known.scan.steps inv in
+          rw (way.marks-is, way.cur-is, way.cur_s-is, way.stack-is, way.steps-is, fs.1) r
+      ] in
+    let ok : PikeOk prog text known.after-scan.found known.after-scan.steps =
+      elim known.after-scan.branch [
+        | inl way ↦
+          let fs = is_some_true known.scan.found way.is_some.result way.is_some.ensures.value way.if-is_some.is in
+          let empty = eqb_zero (length known.if-is_none.cur) known.is_empty.result known.is_empty.ensures.value way.if-is_empty.is in
+          let r = subst (λ f. ReadyInv prog text known.scan.at known.if-is_none.marks known.if-is_none.cur
+              known.if-is_none.cur_s known.scan.nxt known.scan.nxt_s known.if-is_none.stack f known.if-is_none.steps)
+            fs.1 ready in
+          rw (way.found-is, way.steps-is, fs.1)
+            (final_empty prog text known.scan.at known.if-is_none.marks known.if-is_none.cur known.if-is_none.cur_s
+              known.scan.nxt known.scan.nxt_s known.if-is_none.stack fs.0 known.if-is_none.steps r empty)
+        | inr way ↦
+    let after : AfterK prog text known.scan.at way.loop-k.marks way.loop-k.nxt way.loop-k.nxt_s way.loop-k.stack
+        way.after-loop-k.found way.loop-k.steps =
+      elim way.after-loop-k.branch [
+        | inl w ↦
+          let ev = elem_get known.if-is_none.cur way.loop-k.k w.element-value.value
+            (subst (λ m. get_elem? m way.loop-k.k ≡ Some w.element-value.value) w.deref-p.ensures.value w.element-value.is) in
+          let ev2 = elem_get known.if-is_none.cur_s way.loop-k.k w.element-value-2.value
+            (subst (λ m. get_elem? m way.loop-k.k ≡ Some w.element-value-2.value) w.deref.ensures.value w.element-value-2.is) in
+          let me : get_or prog (get_or known.if-is_none.cur way.loop-k.k 0) Match ≡ Match =
+            ap (λ y. get_or prog y Match) ev ∙ elem_inst prog w.element-value.value w.element-prog.value w.element-prog.is
+              ∙ w.in-Match.is in
+          let lkk : way.loop-k.k < length known.if-is_none.cur = omega (w.loop-k-test.is, way.len.ensures.value) in
+          rw (w.found-is, sym ev2)
+            (k_match prog text known.scan.at way.loop-k.k way.loop-k.marks known.if-is_none.cur known.if-is_none.cur_s
+              way.loop-k.nxt way.loop-k.nxt_s way.loop-k.stack known.scan.found way.loop-k.steps way.loop-k.invariant lkk me)
+        | inr w ↦
+          rw (w.found-is)
+            (k_end prog text known.scan.at way.loop-k.k way.loop-k.marks known.if-is_none.cur known.if-is_none.cur_s
+              way.loop-k.nxt way.loop-k.nxt_s way.loop-k.stack known.scan.found way.loop-k.steps way.loop-k.invariant
+              (omega (w.loop-k-test.is, way.len.ensures.value)))
+      ] in
+          rw (way.found-is, way.steps-is)
+            (final_end prog text known.scan.at way.loop-k.marks way.loop-k.nxt way.loop-k.nxt_s way.loop-k.stack
+              way.after-loop-k.found way.loop-k.steps after (way.if-at-len-2.is ∙ way.len-2.ensures.value))
+      ] in
+    ok.2
+
+pub pike-returns-clause-within {𝓁} : pike-returns-clause-within-goal {𝓁}
+pike-returns-clause-within known =
+    let prog = known.args.prog.now in
+    let text = known.args.text.now in
+    let ready : ReadyInv prog text known.scan.at known.if-is_none.marks known.if-is_none.cur known.if-is_none.cur_s
+        known.scan.nxt known.scan.nxt_s known.if-is_none.stack known.scan.found known.if-is_none.steps =
+      elim known.if-is_none.branch [
+        | inl way ↦
+          let fn = is_none_true known.scan.found known.is_none.result known.is_none.ensures.value way.if-is_none.is in
+          let inv = subst (λ f. ScanInv prog text known.scan.at known.scan.marks known.scan.cur known.scan.cur_s
+              known.scan.nxt known.scan.nxt_s known.scan.stack f known.scan.steps) fn known.scan.invariant in
+          let a = way.add.ensures in
+          let r = ready_add prog text known.scan.at known.scan.marks known.scan.cur known.scan.cur_s known.scan.nxt
+              known.scan.nxt_s known.scan.stack known.scan.steps way.borrow-add.new way.borrow-add-then-is_none.new
+              way.borrow-add-then-is_none-2.new way.borrow-add-then-is_none-3.new way.borrow-add-then-is_none-4.new inv
+              a.list.0 a.list.1 a.list.2 a.kept.0 a.kept.1 a.added a.counted in
+          rw (way.marks-is, way.cur-is, way.cur_s-is, way.stack-is, way.steps-is, fn) r
+        | inr way ↦
+          let fs = is_none_false known.scan.found known.is_none.result known.is_none.ensures.value way.if-is_none.is in
+          let inv = subst (λ f. ScanInv prog text known.scan.at known.scan.marks known.scan.cur known.scan.cur_s
+              known.scan.nxt known.scan.nxt_s known.scan.stack f known.scan.steps) fs.1 known.scan.invariant in
+          let r = ready_skip prog text known.scan.at known.scan.marks known.scan.cur known.scan.cur_s known.scan.nxt
+              known.scan.nxt_s known.scan.stack fs.0 known.scan.steps inv in
+          rw (way.marks-is, way.cur-is, way.cur_s-is, way.stack-is, way.steps-is, fs.1) r
+      ] in
+    let ok : PikeOk prog text known.after-scan.found known.after-scan.steps =
+      elim known.after-scan.branch [
+        | inl way ↦
+          let fs = is_some_true known.scan.found way.is_some.result way.is_some.ensures.value way.if-is_some.is in
+          let empty = eqb_zero (length known.if-is_none.cur) known.is_empty.result known.is_empty.ensures.value way.if-is_empty.is in
+          let r = subst (λ f. ReadyInv prog text known.scan.at known.if-is_none.marks known.if-is_none.cur
+              known.if-is_none.cur_s known.scan.nxt known.scan.nxt_s known.if-is_none.stack f known.if-is_none.steps)
+            fs.1 ready in
+          rw (way.found-is, way.steps-is, fs.1)
+            (final_empty prog text known.scan.at known.if-is_none.marks known.if-is_none.cur known.if-is_none.cur_s
+              known.scan.nxt known.scan.nxt_s known.if-is_none.stack fs.0 known.if-is_none.steps r empty)
+        | inr way ↦
+    let after : AfterK prog text known.scan.at way.loop-k.marks way.loop-k.nxt way.loop-k.nxt_s way.loop-k.stack
+        way.after-loop-k.found way.loop-k.steps =
+      elim way.after-loop-k.branch [
+        | inl w ↦
+          let ev = elem_get known.if-is_none.cur way.loop-k.k w.element-value.value
+            (subst (λ m. get_elem? m way.loop-k.k ≡ Some w.element-value.value) w.deref-p.ensures.value w.element-value.is) in
+          let ev2 = elem_get known.if-is_none.cur_s way.loop-k.k w.element-value-2.value
+            (subst (λ m. get_elem? m way.loop-k.k ≡ Some w.element-value-2.value) w.deref.ensures.value w.element-value-2.is) in
+          let me : get_or prog (get_or known.if-is_none.cur way.loop-k.k 0) Match ≡ Match =
+            ap (λ y. get_or prog y Match) ev ∙ elem_inst prog w.element-value.value w.element-prog.value w.element-prog.is
+              ∙ w.in-Match.is in
+          let lkk : way.loop-k.k < length known.if-is_none.cur = omega (w.loop-k-test.is, way.len.ensures.value) in
+          rw (w.found-is, sym ev2)
+            (k_match prog text known.scan.at way.loop-k.k way.loop-k.marks known.if-is_none.cur known.if-is_none.cur_s
+              way.loop-k.nxt way.loop-k.nxt_s way.loop-k.stack known.scan.found way.loop-k.steps way.loop-k.invariant lkk me)
+        | inr w ↦
+          rw (w.found-is)
+            (k_end prog text known.scan.at way.loop-k.k way.loop-k.marks known.if-is_none.cur known.if-is_none.cur_s
+              way.loop-k.nxt way.loop-k.nxt_s way.loop-k.stack known.scan.found way.loop-k.steps way.loop-k.invariant
+              (omega (w.loop-k-test.is, way.len.ensures.value)))
+      ] in
+          rw (way.found-is, way.steps-is)
+            (final_end prog text known.scan.at way.loop-k.marks way.loop-k.nxt way.loop-k.nxt_s way.loop-k.stack
+              way.after-loop-k.found way.loop-k.steps after (way.if-at-len-2.is ∙ way.len-2.ensures.value))
+      ] in
+    ok.4

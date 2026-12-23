@@ -1,0 +1,80 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The goals of `find_chars`: what `pike` says of the compiled program, said of the pattern.
+
+from RattleGenerated.Prelude use ThisTarget, inl, inr, ◌≡◌
+mod FindGoals ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use None, Option, Some, ⊤
+from Rattle.regex_automata.crate.needs use
+    find_chars-returns-clause-first-goal, find_chars-returns-clause-found-goal, find_chars-returns-clause-none-goal,
+    find_chars-returns-clause-steps-goal
+from Rattle.regex_automata.crate.proofs.Ends use compiled, find_first, find_found, find_none, find_steps
+from Rattle.regex_automata.specs use checked, program
+from Rattle.regex_automata.types use Inst
+from native.List use length
+from std.List use List
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+pub none_some : {A : Type 0} (a : A) → None ≡ Some a → ⊥
+none_some a e = absurd (omega (ap {B = ℕ} (λ o. elim o [ None ↦ 0 | Some _ ↦ 1 ]) e))
+
+pub fst_of : (r : Option (ℕ × ℕ) × ℕ) (f : Option (ℕ × ℕ)) (s : ℕ) → Some r ≡ Some (f, s) → (r.0 ≡ f) × (r.1 ≡ s)
+fst_of r f s e =
+    let p : r ≡ (f, s) = ap (λ o. elim o [ None ↦ r | Some x ↦ x ]) e in
+    (ap (λ x. x.0) p, ap (λ x. x.1) p)
+
+pub find_chars-returns-clause-found {𝓁} : find_chars-returns-clause-found-goal {𝓁}
+find_chars-returns-clause-found known t e steps eq =
+    elim known.match-compile.branch [
+      | inl way ↦
+        let pe = way.deref.ensures.value
+          ∙ compiled (checked known.args.pattern.now) (program known.args.pattern.now) way.in-Some.field-0
+              (sym way.in-Some.is ∙ known.compile.ensures.value) in
+        let r = fst_of way.pike.result (Some (t, e)) steps (sym way.value-is ∙ eq) in
+        find_found known.args.pattern.now way.deref.result.now known.args.text.now way.pike.result.0 pe
+          way.pike.ensures.reached way.pike.ensures.within t e r.0
+      | inr way ↦ absurd (none_some (Some (t, e), steps) (sym way.value-is ∙ eq))
+    ]
+
+pub find_chars-returns-clause-first {𝓁} : find_chars-returns-clause-first-goal {𝓁}
+find_chars-returns-clause-first known t e steps eq s e2 lt m =
+    elim known.match-compile.branch [
+      | inl way ↦
+        let pe = way.deref.ensures.value
+          ∙ compiled (checked known.args.pattern.now) (program known.args.pattern.now) way.in-Some.field-0
+              (sym way.in-Some.is ∙ known.compile.ensures.value) in
+        let r = fst_of way.pike.result (Some (t, e)) steps (sym way.value-is ∙ eq) in
+        find_first known.args.pattern.now way.deref.result.now known.args.text.now way.pike.result.0 pe
+          way.pike.ensures.first t e r.0 s e2 lt m
+      | inr way ↦ absurd (none_some (Some (t, e), steps) (sym way.value-is ∙ eq))
+    ]
+
+pub find_chars-returns-clause-none {𝓁} : find_chars-returns-clause-none-goal {𝓁}
+find_chars-returns-clause-none known steps eq s e le m =
+    elim known.match-compile.branch [
+      | inl way ↦
+        let pe = way.deref.ensures.value
+          ∙ compiled (checked known.args.pattern.now) (program known.args.pattern.now) way.in-Some.field-0
+              (sym way.in-Some.is ∙ known.compile.ensures.value) in
+        let r = fst_of way.pike.result None steps (sym way.value-is ∙ eq) in
+        find_none known.args.pattern.now way.deref.result.now known.args.text.now way.pike.result.0 pe
+          way.pike.ensures.none r.0 s e le m
+      | inr way ↦ absurd (none_some (None, steps) (sym way.value-is ∙ eq))
+    ]
+
+pub find_chars-returns-clause-steps {𝓁} : find_chars-returns-clause-steps-goal {𝓁}
+find_chars-returns-clause-steps known f steps eq =
+    elim known.match-compile.branch [
+      | inl way ↦
+        let pe = way.deref.ensures.value
+          ∙ compiled (checked known.args.pattern.now) (program known.args.pattern.now) way.in-Some.field-0
+              (sym way.in-Some.is ∙ known.compile.ensures.value) in
+        let r = fst_of way.pike.result f steps (sym way.value-is ∙ eq) in
+        subst (λ k. k ≤ (length known.args.text.now + 1) * (_ + 3)) r.1
+          (find_steps known.args.pattern.now way.deref.result.now known.args.text.now way.pike.result.1 pe
+            way.pike.ensures.steps)
+      | inr way ↦ absurd (none_some (f, steps) (sym way.value-is ∙ eq))
+    ]

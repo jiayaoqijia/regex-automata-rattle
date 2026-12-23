@@ -1,0 +1,178 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Walks through a program: their positions, where they stand at a position, the last character they read, and the
+-- points that a closed list must hold.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use None, Option, Some, ⊤
+from Rattle.regex_automata.specs use Closed, Extends, Follows, Has, Via, Walk, holds, in_ranges
+from Rattle.regex_automata.specs.Lemmas.Graph use walk_append, walk_mk
+from Rattle.regex_automata.types use Char, Check, Inst, Match, Save, Split
+from native.List use get_or, get_or-eq_default, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Positions
+
+pub walk_mono : (prog : List Inst) (text : List ℕ) (pc i : ℕ) (w : List Bool) (p j : ℕ) → Walk prog text pc i w p j → i ≤ j
+walk_mono prog text pc i [] p j h = omega (h.1)
+walk_mono prog text pc i (m ∷ w) p j h =
+    go (get_or prog pc Match) h (λ q k h'. walk_mono prog text q k w p j h')
+  where
+    go : (x : Inst) → Via text x m i (λ a b. Walk prog text a b w p j) → ((q k : ℕ) → Walk prog text q k w p j → k ≤ j)
+        → i ≤ j
+    go (Char r nx) v ih = let l = ih nx (suc i) v.2 in omega
+    go (Check kind nx) v ih = ih nx i v.1
+    go (Split a b) v ih = ih (cond m a b) i v
+    go (Save g nx) v ih = ih nx i v
+    go Match v ih = absurd v
+
+pub walk_bound : (prog : List Inst) (text : List ℕ) (pc i : ℕ) (w : List Bool) (p j : ℕ) → Walk prog text pc i w p j
+    → (i ≡ j) ⊎ (j ≤ length text)
+walk_bound prog text pc i [] p j h = inl h.1
+walk_bound prog text pc i (m ∷ w) p j h =
+    go (get_or prog pc Match) h (λ q k h'. walk_bound prog text q k w p j h')
+  where
+    go : (x : Inst) → Via text x m i (λ a b. Walk prog text a b w p j)
+        → ((q k : ℕ) → Walk prog text q k w p j → (k ≡ j) ⊎ (j ≤ length text)) → (i ≡ j) ⊎ (j ≤ length text)
+    go (Char r nx) v ih = elim (ih nx (suc i) v.2) [
+      | inl e ↦ inr (omega (v.0, e))
+      | inr le ↦ inr le
+    ]
+    go (Check kind nx) v ih = ih nx i v.1
+    go (Split a b) v ih = ih (cond m a b) i v
+    go (Save g nx) v ih = ih nx i v
+    go Match v ih = absurd v
+
+-- A walk to a point of the program starts at one.
+pub walk_pc : (prog : List Inst) (text : List ℕ) (q i : ℕ) (w : List Bool) (p j : ℕ) → Walk prog text q i w p j
+    → p < length prog → q < length prog
+walk_pc prog text q i [] p j h lp = omega (h.0, lp)
+walk_pc prog text q i (m ∷ w) p j h lp =
+    let cases : (q < length prog) ⊎ (length prog ≤ q) = omega in
+    elim cases [
+      | inl lt ↦ lt
+      | inr ge ↦ absurd (subst (λ x. Via text x m i (λ a b. Walk prog text a b w p j)) (get_or-eq_default prog Match ge) h)
+    ]
+
+-- ---- Where a walk stands at a position
+
+pub walk_prefix : (prog : List Inst) (text : List ℕ) (pc i : ℕ) (w : List Bool) (p j k : ℕ) → Walk prog text pc i w p j
+    → i ≤ k → k ≤ j
+    → (w1 : List Bool) × (q : ℕ) × (w2 : List Bool) × Walk prog text pc i w1 q k × Walk prog text q k w2 p j
+walk_prefix prog text pc i [] p j k h a b = ([], pc, [], (refl, omega (h.1, a, b)), (h.0, omega (h.1, a, b)))
+walk_prefix prog text pc i (m ∷ w) p j k h a b =
+    let cases : (i ≡ k) ⊎ (i < k) = omega in
+    elim cases [
+      | inl e ↦ ([], pc, m ∷ w, (refl, e), subst (λ t. Walk prog text pc t (m ∷ w) p j) e h)
+      | inr lt ↦ go (get_or prog pc Match) refl h lt (λ q i' h' a' b'. walk_prefix prog text q i' w p j k h' a' b')
+    ]
+  where
+    go : (x : Inst) → get_or prog pc Match ≡ x → Via text x m i (λ a b. Walk prog text a b w p j) → i < k
+        → ((q i' : ℕ) → Walk prog text q i' w p j → i' ≤ k → k ≤ j
+          → (w1 : List Bool) × (q' : ℕ) × (w2 : List Bool) × Walk prog text q i' w1 q' k × Walk prog text q' k w2 p j)
+        → (w1 : List Bool) × (q : ℕ) × (w2 : List Bool) × Walk prog text pc i w1 q k × Walk prog text q k w2 p j
+    go (Char r nx) e v lt ih =
+      let s = ih nx (suc i) v.2 omega b in
+      (m ∷ s.0, s.1, s.2, walk_mk prog text pc (Char r nx) i m s.0 s.1 k e (v.0, v.1, s.3), s.4)
+    go (Check kind nx) e v lt ih =
+      let s = ih nx i v.1 omega b in
+      (m ∷ s.0, s.1, s.2, walk_mk prog text pc (Check kind nx) i m s.0 s.1 k e (v.0, s.3), s.4)
+    go (Split x y) e v lt ih =
+      let s = ih (cond m x y) i v omega b in
+      (m ∷ s.0, s.1, s.2, walk_mk prog text pc (Split x y) i m s.0 s.1 k e s.3, s.4)
+    go (Save g nx) e v lt ih =
+      let s = ih nx i v omega b in
+      (m ∷ s.0, s.1, s.2, walk_mk prog text pc (Save g nx) i m s.0 s.1 k e s.3, s.4)
+    go Match e v lt ih = absurd v
+
+-- The last character that a walk reads, when it reads one.
+abbrev Last : (prog : List Inst) (text : List ℕ) (pc s : ℕ) (p a : ℕ) → Type 0
+Last prog text pc s p a =
+    (w1 : List Bool) × (q : ℕ) × (r : List ℕ) × (nx : ℕ) × (w2 : List Bool) × Walk prog text pc s w1 q a
+      × (get_or prog q Match ≡ Char r nx) × (a < length text) × (in_ranges r (get_or text a 0) ≡ true)
+      × Walk prog text nx (a + 1) w2 p (a + 1)
+
+pub walk_last : (prog : List Inst) (text : List ℕ) (pc s : ℕ) (w : List Bool) (p a : ℕ) → Walk prog text pc s w p (a + 1)
+    → s ≤ a → Last prog text pc s p a
+walk_last prog text pc s [] p a h le = absurd (omega (h.1, le))
+walk_last prog text pc s (m ∷ w) p a h le =
+    go (get_or prog pc Match) refl h (λ q i' h' le'. walk_last prog text q i' w p a h' le')
+  where
+    go : (x : Inst) → get_or prog pc Match ≡ x → Via text x m s (λ q k. Walk prog text q k w p (a + 1))
+        → ((q i' : ℕ) → Walk prog text q i' w p (a + 1) → i' ≤ a → Last prog text q i' p a)
+        → Last prog text pc s p a
+    go (Char r nx) e v ih =
+      let cases : (s ≡ a) ⊎ (s < a) = omega in
+      elim cases [
+        | inl sa ↦
+          let k : suc s ≡ a + 1 = omega in
+          ([], pc, r, nx, w, (refl, sa), e, omega (v.0, sa), subst (λ t. in_ranges r (get_or text t 0) ≡ true) sa v.1,
+            subst (λ t. Walk prog text nx t w p (a + 1)) k v.2)
+        | inr lt ↦
+          let l = ih nx (suc s) v.2 omega in
+          (m ∷ l.0, l.1, l.2, l.3, l.4, walk_mk prog text pc (Char r nx) s m l.0 l.1 a e (v.0, v.1, l.5), l.6, l.7, l.8, l.9)
+      ]
+    go (Check kind nx) e v ih =
+      let l = ih nx s v.1 le in
+      (m ∷ l.0, l.1, l.2, l.3, l.4, walk_mk prog text pc (Check kind nx) s m l.0 l.1 a e (v.0, l.5), l.6, l.7, l.8, l.9)
+    go (Split x y) e v ih =
+      let l = ih (cond m x y) s v le in
+      (m ∷ l.0, l.1, l.2, l.3, l.4, walk_mk prog text pc (Split x y) s m l.0 l.1 a e l.5, l.6, l.7, l.8, l.9)
+    go (Save g nx) e v ih =
+      let l = ih nx s v le in
+      (m ∷ l.0, l.1, l.2, l.3, l.4, walk_mk prog text pc (Save g nx) s m l.0 l.1 a e l.5, l.6, l.7, l.8, l.9)
+    go Match e v ih = absurd v
+
+-- One more character.
+pub walk_char : (prog : List Inst) (text : List ℕ) (s q at : ℕ) (w : List Bool) (r : List ℕ) (nx : ℕ)
+    → Walk prog text 0 s w q at → get_or prog q Match ≡ Char r nx → at < length text
+    → in_ranges r (get_or text at 0) ≡ true → (w' : List Bool) × Walk prog text 0 s w' nx (at + 1)
+walk_char prog text s q at w r nx h e lt hit =
+    (w ++ (true ∷ []), walk_append prog text 0 s w q at (true ∷ []) nx (at + 1) h
+      (walk_mk prog text q (Char r nx) at true [] nx (at + 1) e (lt, hit, (refl, omega))))
+
+-- ---- What a closed list holds
+
+pub has_le : (pcs starts : List ℕ) (y s s' : ℕ) → Has pcs starts y s → s ≤ s' → Has pcs starts y s'
+has_le pcs starts y s s' h le = (h.0, h.1, h.2, omega (h.3, le))
+
+pub has_extends : (pcs starts pcs' starts' : List ℕ) (y s : ℕ) → length starts ≡ length pcs → Extends pcs pcs'
+    → Extends starts starts' → Has pcs starts y s → Has pcs' starts' y s
+has_extends pcs starts pcs' starts' y s l ep es h =
+    let ls : h.0 < length starts = omega (l, h.1) in
+    (h.0, omega (ep.0, h.1), ep.1 h.0 h.1 ∙ h.2, rw (es.1 h.0 ls) h.3)
+
+pub split_follows : (m : Bool) (a b : ℕ) → (cond m a b ≡ a) ⊎ (cond m a b ≡ b)
+split_follows true a b = inl refl
+split_follows false a b = inr refl
+
+pub closure : (prog : List Inst) (text pcs starts : List ℕ) (at q s : ℕ) (w : List Bool) (p : ℕ)
+    → Closed prog text pcs starts at → Has pcs starts q s → Walk prog text q at w p at → p < length prog
+    → Has pcs starts p s
+closure prog text pcs starts at q s [] p c h wk lp = subst (λ y. Has pcs starts y s) wk.0 h
+closure prog text pcs starts at q s (m ∷ w) p c h wk lp =
+    go (get_or prog q Match) refl wk (λ q' h' wk'. closure prog text pcs starts at q' s w p c h' wk' lp)
+  where
+    step : (y : ℕ) → y < length prog → Follows text (get_or prog q Match) at y → Has pcs starts y s
+    step y ly f =
+      let f' : Follows text (get_or prog (get_or pcs h.0 0) Match) at y =
+        subst (λ t. Follows text (get_or prog t Match) at y) (sym h.2) f in
+      has_le pcs starts y (get_or starts h.0 0) s (c h.0 h.1 y ly f') h.3
+    go : (x : Inst) → get_or prog q Match ≡ x → Via text x m at (λ a b. Walk prog text a b w p at)
+        → ((q' : ℕ) → Has pcs starts q' s → Walk prog text q' at w p at → Has pcs starts p s) → Has pcs starts p s
+    go (Char r nx) e v ih = absurd (omega (walk_mono prog text nx (suc at) w p at v.2))
+    go (Check kind nx) e v ih =
+      let f : Follows text (get_or prog q Match) at nx = subst (λ x. Follows text x at nx) (sym e) (v.0, refl) in
+      ih nx (step nx (walk_pc prog text nx at w p at v.1 lp) f) v.1
+    go (Split a b) e v ih =
+      let y = cond m a b in
+      let f : Follows text (get_or prog q Match) at y = subst (λ x. Follows text x at y) (sym e) (split_follows m a b) in
+      ih y (step y (walk_pc prog text y at w p at v lp) f) v
+    go (Save g nx) e v ih =
+      let f : Follows text (get_or prog q Match) at nx = subst (λ x. Follows text x at nx) (sym e) refl in
+      ih nx (step nx (walk_pc prog text nx at w p at v lp) f) v
+    go Match e v ih = absurd v

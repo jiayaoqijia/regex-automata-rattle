@@ -1,0 +1,485 @@
+<p align="center">
+  <img src="docs/logo.svg" width="112" alt="" />
+</p>
+
+<h1 align="center">regex-automata-rattle</h1>
+
+<p align="center">
+  <strong>Regular expressions with a PikeVM, proved to find what the pattern matches</strong>
+  <br />
+  The PikeVM of the Rust crate <a href="https://github.com/rust-lang/regex/tree/master/regex-automata"><code>regex-automata</code></a>, and the syntax of <a href="https://github.com/rust-lang/regex/tree/master/regex-syntax"><code>regex-syntax</code></a>, rewritten in <a href="https://github.com/anthropics/rattle">Rattle</a>
+</p>
+
+<p align="center">
+  <a href="#formal-verification"><img src="https://img.shields.io/badge/proofs-machine--checked-brightgreen" alt="proofs: machine-checked" /></a>
+  <img src="https://img.shields.io/badge/unsafe-none-brightgreen" alt="unsafe: none" />
+  <img src="https://img.shields.io/badge/axioms-none-brightgreen" alt="axioms: none" />
+  <a href="#tests"><img src="https://img.shields.io/badge/tested%20against%20regex%201.13.2-90%2C550%20cases-blue" alt="tested against regex 1.13.2: 90,550 cases" /></a>
+  <a href="#security"><img src="https://img.shields.io/badge/status-research%2C%20unaudited-orange" alt="status: research, unaudited" /></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56"><img src="https://img.shields.io/badge/Rattle-3237c1496-blue?logo=anthropic&amp;logoColor=white" alt="Rattle: 3237c1496" /></a>
+  <a href="https://github.com/rust-lang/regex"><img src="https://img.shields.io/badge/port%20of-regex--automata-dea584?logo=rust&amp;logoColor=white" alt="port of: regex-automata" /></a>
+  <img src="https://img.shields.io/badge/platform-x86--64%20Linux-555555?logo=linux&amp;logoColor=white" alt="platform: x86-64 Linux" />
+  <a href="#use-it-with-an-ai-model"><img src="https://img.shields.io/badge/AI%20skill-included-d97757?logo=claude&amp;logoColor=white" alt="AI skill: included" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-a42e2b?logo=gnu&amp;logoColor=white" alt="license: GPL-3.0" /></a>
+</p>
+
+<p align="center">
+  <a href="#quickstart">Quickstart</a> &middot;
+  <a href="#formal-verification">Formal verification</a> &middot;
+  <a href="#what-it-took">What it took</a> &middot;
+  <a href="#design">Design</a> &middot;
+  <a href="#api">API</a> &middot;
+  <a href="#tests">Tests</a> &middot;
+  <a href="#benchmarks">Benchmarks</a> &middot;
+  <a href="#use-it-with-an-ai-model">AI skill</a> &middot;
+  <a href="#faq">FAQ</a>
+</p>
+
+---
+
+> [!WARNING]
+> **This is a research project, and it isn't ready for production.** Rattle is itself a research preview, and
+> nobody has audited this code for security. The interface may change without notice.
+
+> [!IMPORTANT]
+> **Proved:** what a pattern matches, by rules on its syntax tree; that the compiler builds the crate's graph of it;
+> that the PikeVM's match is a match, that none starts earlier, and that it finds one whenever one exists; that it adds
+> at most (length + 1) × (size + 3) threads; and that no function of the library panics.
+> **Only tested:** the parser, which reads the syntax of regex-syntax with the flags `i`, `m`, `s`, `U`, `x`, `R` and
+> `u`, classes with `&&`, `--` and `~~`, ASCII and Unicode classes, case folding, `\b` and its kinds, named groups and
+> counted repetitions; which end of a match the PikeVM prefers (leftmost-first); the groups of `captures`; and
+> `find_iter` and `captures_iter`. They are compared with the crate in every case that it runs.
+> **Missing:** byte patterns (`regex::bytes`), binary Unicode properties such as `\p{Alphabetic}`, script extensions,
+> word and sentence breaks, sets of patterns, and the crate's faster engines. It is 1.2 to 1.5 times as slow as the
+> crate's own PikeVM on ASCII classes, 5.5 times on `\w`, and far slower than `regex::Regex`. The [whole
+> list](#what-is-missing) is below.
+
+A regular expression decides which logs get flagged, which input a server lets through, and what a tool replaces in a
+file. Rust's `regex` crate picks one of several engines for each search. The slowest of them, the PikeVM, works for
+every pattern, takes time in proportion to the text, and is the one whose answer the others have to match. This is
+that PikeVM, with a proof that a span it finds matches the pattern, that no match starts earlier, and that it misses
+none. What "matches" means is defined by rules on the pattern's tree, without the PikeVM.
+
+```rust
+use regex_automata::Regex;
+
+let re = Regex::new(r"(?P<key>\w+)=(?P<value>[^,]*)").unwrap();
+let text = "user=ana,lang=gl,empty=";
+for caps in re.captures_iter(text) {
+    let k = caps.get(1).unwrap();
+    let v = caps.get(2).unwrap();
+    println!("{} -> {:?}", &text[k.start()..k.end()], &text[v.start()..v.end()]);
+}
+// user -> "ana", lang -> "gl", empty -> ""
+
+assert!(re.is_match("a=1"));
+assert!(re.find("no pairs").is_none());
+```
+
+| Claim | Basis |
+|:--|:--|
+| A span that the PikeVM gives matches the pattern by the rules on its tree, and no match starts earlier | **Proved**, for every tree and text |
+| If it finds nothing, no span of the text matches | **Proved** |
+| It adds at most (length + 1) × (size + 3) threads | **Proved** |
+| No function panics, the parser included | **Proved**, for every input |
+| The parser reads a pattern as regex-syntax does, and the PikeVM picks the crate's end and groups | **Tested**: the same in all 90,529 cases that both take, 0 different |
+| It runs in 1.2 to 1.5 times the time of the crate's PikeVM with ASCII classes, and compiles a pattern 19 times as fast | **Measured**, on one machine |
+
+**Related work.** [coilregex](https://github.com/iluebbe/coilregex/tree/c6cdef8e777c164b07524ace4cc43a5144d85040/coilregex)
+is a proved regular expression engine in Rattle, for bytes, with leftmost-longest matches and a small syntax.
+[rattle-libs](https://github.com/johnpyp/rattle-libs/tree/e5e4f1ad5a638eefd3b581063ae24d91573d05be/lib/regex) has a
+full engine in Rattle, whose iterator's cursor is proved. This one follows the `regex` crate: its syntax, its
+leftmost-first matches, and its graph.
+
+## Features
+
+- **The crate's syntax**: flags, classes with set operations, Unicode general categories and scripts, simple case
+  folding, `\b`, `\b{start}`, `\<`, `\b{end-half}` and the rest, named groups, counted and lazy repetitions.
+- **The crate's answers**: leftmost-first matches, the groups of each, and its rule for empty matches in iteration.
+- **The crate's names**: `Regex::new`, `is_match`, `find`, `captures`, `find_iter`, `captures_iter`, `Match::start`.
+- **A definition you can use in proofs**: `Matches` on the tree, and lemmas in
+  [`regex_automata/specs/Lemmas`](regex_automata/specs/Lemmas), such as that a walk through the program reads exactly
+  what `Matches` says.
+- **Linear time**, proved as a bound on the PikeVM's threads.
+- **No panics**: the crate is `#![never_panics]`.
+
+## Quickstart
+
+You need x86-64 Linux with AVX2, gcc, Python 3, [rustup](https://rustup.rs) and
+[Bazelisk](https://bazel.build/install/bazelisk), installed as `bazel`. Rattle has no package manager and no binary
+release, so the first lines build its compiler from source. That takes four to six hours, needs 32 GiB of memory, and
+has to be done once. Rattle's
+[README](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/README.md#building-from-source)
+says more.
+
+```bash
+# Rattle, at the commit that this repository is proved with
+git clone https://github.com/anthropics/rattle.git
+git -C rattle checkout 3237c1496
+(cd rattle/antt && rustup target add x86_64-unknown-linux-musl)
+(cd rattle/rattle && ./bootstrap.sh)
+
+# This repository beside it: check every proof, and run the example
+git clone https://github.com/jiayaoqijia/regex-automata-rattle.git
+cd regex-automata-rattle
+bazel build //...
+bazel run //example
+
+# Write the test cases with the Rust crate, from its own test files and at random, and replay them here
+cargo run --release --manifest-path tests/oracle/Cargo.toml -- $PWD/tests/vectors/cases.txt
+bazel run //tests/vector_test -- $PWD/tests/vectors/cases.txt
+```
+
+The first build also checks the proofs of Rattle's standard library, which took about half an hour on 8 cores. This
+library's own proofs take about two minutes more. The oracle and the Rust benchmarks need Rust 1.85 or newer.
+
+### In your own project
+
+Add both modules to your `MODULE.bazel`, with the paths of your checkouts:
+
+```starlark
+bazel_dep(name = "rattle")
+local_path_override(module_name = "rattle", path = "../rattle/rattle")
+
+bazel_dep(name = "regex_automata_rattle")
+local_path_override(module_name = "regex_automata_rattle", path = "../regex-automata-rattle")
+```
+
+and depend on the library in your `BUILD.bazel`:
+
+```starlark
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "app",
+    deps = [
+        "@rattle//library/std",
+        "@regex_automata_rattle//regex_automata",
+    ],
+)
+```
+
+## Formal verification
+
+`bazel build` checks the proof of every contract, and makes no executable if one fails. The contracts rest on a
+definition in [`regex_automata/specs`](regex_automata/specs). This is its core, what a node of the tree matches from
+position `i` to `j` of a text of characters:
+
+```
+Matches Empty text i j = i ≡ j
+Matches (Class ranges) text i j = (j ≡ suc i) × (i < length text) × (in_ranges ranges (get_or text i 0) ≡ true)
+Matches (Look kind) text i j = (j ≡ i) × (holds kind text i ≡ true)
+Matches (Cat a b) text i j = (m : ℕ) × Matches a text i m × Matches b text m j
+Matches (Alt a b) text i j = Matches a text i j ⊎ Matches b text i j
+Matches (Group _ a) text i j = Matches a text i j
+Matches (Repeat low high _ a) text i j =                -- k spans of a in a row, low ≤ k, and k ≤ high if any
+    (k : ℕ) × (low ≤ k) × Within high low k × Times (Matches a text) k i j
+```
+
+`holds` gives the 18 assertions of regex-automata, `^`, `$`, `\b`, `\b{start-half}` and the others, with and without
+Unicode and CRLF. `program n` is the crate's Thompson graph of the tree, written as clauses.
+
+```mermaid
+flowchart LR
+    pat["pattern text"] --> parse["<b>parse</b><br/>tested"]
+    parse --> tree["syntax tree"]
+    tree --> compile["<b>compile</b><br/>proved: gives program n"]
+    compile --> pike["<b>pike</b><br/>proved: leftmost start,<br/>a real match, none missed"]
+    tree -. "Matches, by rules" .-> spec["the definition"]
+    pike -. "accept_sound, accept_complete" .-> spec
+    classDef good fill:#d3f9d8,stroke:#2b8a3e,color:#1b1b1b
+    classDef tested fill:#fff3bf,stroke:#e67700,color:#1b1b1b
+    class compile,pike good
+    class parse tested
+```
+
+### What is proved
+
+**The compiler builds the crate's graph.** `compile(tree)` gives exactly `program tree`, or `None` exactly when it would
+have more than 500,000 points.
+
+**A walk through the graph reads what the tree matches.** A walk from the start of `program n` to its end reads the
+characters from `i` to `j` exactly if `Matches n text i j`: `accept_sound` and `accept_complete` in
+[`specs/Lemmas/Graph.antt`](regex_automata/specs/Lemmas/Graph.antt).
+
+**The PikeVM finds the leftmost match.** `find_chars(tree, text)` gives `None` exactly when the tree is too large.
+Otherwise:
+
+```rattle
+pub fn find_chars(pattern: &Node, text: &[u32]) -> Option<(Option<(usize, usize)>, usize)>
+    ensures refused { (result ≡ None) ↔ (specs.checked pattern.now ≡ None) }
+    ensures found {
+        (t e steps : ℕ) → result ≡ Some (Some (t, e), steps)
+          → (t ≤ e) × (e ≤ length text.now) × specs.Matches pattern.now text.now t e
+    }
+    ensures first {
+        (t e steps : ℕ) → result ≡ Some (Some (t, e), steps) → (s e2 : ℕ) → s < t
+          → specs.Matches pattern.now text.now s e2 → ⊥
+    }
+    ensures none {
+        (steps : ℕ) → result ≡ Some (None, steps) → (s e : ℕ) → s ≤ length text.now
+          → specs.Matches pattern.now text.now s e → ⊥
+    }
+    ensures steps {
+        (f : Option (ℕ × ℕ)) (steps : ℕ) → result ≡ Some (f, steps)
+          → steps ≤ (length text.now + 1) * (specs.size pattern.now + 3)
+    }
+```
+
+`is_match_chars` is true exactly if some span matches. `Regex::find` and `Regex::is_match` run the same `pike` on the
+program that `compile` gave, and turn positions of characters into byte offsets.
+
+**Nothing panics.** The library's root says `#![never_panics]`, so this is proved of every function, also of the parser
+and of `Regex`. That every call ends is not proved.
+
+**Every program built here has no undefined behaviour**, whatever its input: [SOUNDNESS.md](SOUNDNESS.md) says what
+that covers.
+
+### What is only tested
+
+| Part | How |
+|:--|:--|
+| The parser, and the refusals | Its tree gives the crate's answers on every case, and it refuses what the crate refuses |
+| Which end the PikeVM picks for a start, the leftmost-first one | The first match and every match of `find_iter` agree with the crate's |
+| The groups of a match | `captures_iter` agrees with the crate's on every group of every match |
+| Byte offsets, and the rule for an empty match right after another | The same comparison |
+
+The proofs speak of where a match starts, and that it is one, but not yet of the priorities that pick its end. That is
+the next step.
+
+### What the proofs rest on
+
+The definition in `specs`, the contracts, AnTT, Rattle's front end and standard library, and the build.
+[SOUNDNESS.md](SOUNDNESS.md) lists them, with what is known to be weak.
+
+## What it took
+
+Lines, with comments:
+
+| Code | Contracts and specification | Proofs |
+|--:|--:|--:|
+| 593 proved, 1,791 tested only | 1,221 | 2,521 |
+
+Most of the proofs are about the graph: that the compiler's points fit together, that a walk through a repetition is a
+repetition of walks, and that the PikeVM's list of threads, with the points it marks as seen, keeps every walk that may
+still match. Before any proof, a backtracking model of the definition in Rust was compared with the crate's PikeVM in
+23.9 million searches, to settle how the graph cuts empty loops.
+
+## Design
+
+**Three layers.** The parser turns text into a tree, `compile` turns the tree into a program, and `pike` runs the
+program. Only the parser is untrusted: the proofs start at the tree.
+
+**The tree is small.** Seven kinds of nodes: the empty pattern, a class of character ranges, one of 18 assertions,
+two nodes in a row, a choice of two, a group, and a repetition from `low` to `high`, greedy or lazy. The parser lowers
+literals, `.`, flags, case folding, set operations and Unicode names into classes.
+
+**The program is the crate's graph.** A repetition `{n,m}` is n copies, then m − n nested choices that may each skip
+the rest; `*` is `(x+)?` when x may match the empty text; the first copy of `+` may be empty. A walk that comes back
+to a point without reading is cut, as the PikeVM drops a thread that is already in its list. This is why the
+definition is stated through the graph and not only by rules on the tree: the rules give the language, the graph
+gives which path comes first.
+
+**The PikeVM keeps a list of threads for one position, in order of preference.** A thread is a point that reads a
+character, or the end. `add` follows every way from a point without reading, depth first with an explicit stack, and
+marks each point that it adds, so each point enters a list once a position. That is the bound on its work. When a
+thread reaches the end, the threads after it are dropped, and no new ones start.
+
+**Text is characters.** Patterns for text can only match whole characters, so the PikeVM steps over a `&[u32]` of
+them, and `Regex` turns positions into byte offsets.
+
+## API
+
+| Item | What it does | Basis |
+|:--|:--|:--|
+| `find_chars(&Node, &[u32])` | The leftmost match, and the threads that it took | Proved |
+| `is_match_chars(&Node, &[u32])` | Whether some span matches | Proved |
+| `compile(&Node)` | The program of a tree | Proved |
+| `pike(&[Inst], &[u32])` | The PikeVM on a program | Proved |
+| `Regex::new(&str)` | Parses and compiles a pattern | Never panics; the rest tested |
+| `Regex::is_match`, `Regex::find` | As above, on `&str`, with byte offsets | Run `pike`; the offsets tested |
+| `Regex::captures`, `captures_iter`, `find_iter` | Matches with groups, and all of them | Never panic; the rest tested |
+| `Regex::captures_len`, `group_index` | The number of groups, and the number of a name | Tested |
+| `parse::parse(&[u32])` | The tree of a pattern, and the names of its groups | Never panics; the rest tested |
+
+### What is missing
+
+- **Byte patterns** (`regex::bytes::Regex`) and `(?-u)` classes that can match invalid UTF-8, which the crate also
+  refuses for text.
+- **Unicode properties** other than general categories and scripts: binary ones such as `\p{Alphabetic}` and
+  `\p{Emoji}`, script extensions, ages, and grapheme, word and sentence breaks. Such a pattern is refused.
+- **Sets of patterns**, anchored searches, searches within bounds, other match kinds, and the crate's size limits,
+  which differ: here a program may have up to 500,000 points.
+- **The faster engines**: literal prefilters, the one-pass DFA, the lazy DFA and the backtracker. There is room for
+  them in front of the PikeVM, which stays the reference.
+- **Octal escapes, `\Q…\E`, look-around and backreferences**, as in the crate, are refused.
+
+## Use it with an AI model
+
+[`skills/regex-automata-rattle`](skills/regex-automata-rattle/SKILL.md) is a skill for Claude Code and other tools that
+read [Agent Skills](https://agentskills.io). It tells the model how to add the library to a project, what each function
+promises, and how to use that in a proof. In Claude Code:
+
+```
+/plugin marketplace add jiayaoqijia/regex-automata-rattle
+/plugin install regex-automata-rattle@regex-automata-rattle
+```
+
+Or copy the folder into your tool's folder of skills:
+
+```bash
+cp -r skills/regex-automata-rattle ~/.claude/skills/
+```
+
+Then ask for what you need, for example:
+
+> Find error codes like `E7` in log lines, and prove that a line is flagged exactly if it has one.
+
+Rattle's own [two skills](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56/skills)
+help with the language and its proofs, so install them too.
+
+## Layout
+
+| Folder | Contents |
+|:--|:--|
+| [`regex_automata/src`](regex_automata/src) | The code, with its contracts: `lib.rt` proved, `parse.rt` and `search.rt` tested |
+| [`regex_automata/specs`](regex_automata/specs) | The definition, and [lemmas](regex_automata/specs/Lemmas) for callers |
+| [`regex_automata/proofs`](regex_automata/proofs) | The proofs |
+| [`example`](example) | A program with a contract and its proof, to start from |
+| [`skills`](skills) | The [skill for AI models](#use-it-with-an-ai-model) |
+| [`tests/oracle`](tests/oracle) | A Rust program that writes test cases with the crate, and the experiment that settled the definition |
+| [`tests/vector_test`](tests/vector_test) | The proved program that replays them |
+| [`bench`](bench) | The benchmarks, here and in Rust |
+| [`tools`](tools) | The script that writes the Unicode tables |
+
+## Tests
+
+`tests/oracle` reads the crate's own test files, the `testdata` folder of `regex` 1.13.2, and keeps the 550 tests that
+a pattern for text runs from the start without bounds. It leaves out 657: byte patterns, anchored searches, bounds,
+other match kinds, and sets. It adds 30,000 random patterns with three random texts each, over flags, classes, Unicode
+names, assertions, groups and every kind of repetition, and texts with letters in both cases, `é`, `ß`, `Ω`, digits,
+spaces and line ends.
+
+For each case it writes one line: whether the pattern matches, the first match, and every match of `captures_iter`
+with every group, or that the crate refused the pattern. The same file,
+[`tests/vector_test/src/cases.rs`](tests/vector_test/src/cases.rs), compiles against the crate and against this
+library, so both write their lines the same way.
+
+| Cases | The same | Refused here, but taken by the crate | Different |
+|--:|--:|--:|--:|
+| 90,550 | 90,529 | 21 | 0 |
+
+The 21 use binary Unicode properties or the breaks of words, sentences and graphemes, which are
+[missing](#what-is-missing).
+
+Eleven bugs were planted, one at a time, and the build refused each with an open goal of a contract or a proof that
+fails at a value: a choice compiled the wrong way round, a size limit one too low, an empty pattern counted as one
+point, `\b` swapped with `\B`, two threads counted for one, a thread that starts one position late, a match one
+character too long, a result for a tree that can't be compiled, an `is_match_chars` that says the opposite, one that
+always gives `None`, and in the example a class of digits without `9`.
+
+## Benchmarks
+
+The time to search 64 KiB of words, numbers and a few addresses for all matches, in milliseconds; the lower the better.
+Rust is compiled by rustc 1.97 with LTO, and Rattle always assumes a processor with AVX2, so the last column lets rustc
+assume it too.
+
+Against the crate's PikeVM, the engine that this one follows, `regex_automata::nfa::thompson::pikevm`:
+
+| Search | This crate | Rust | Rust with AVX2 |
+|:--|--:|--:|--:|
+| `[a-z]+ing` | 5.18 | 4.05 | 3.93 |
+| `\b\w+\b` | 38.8 | 7.02 | 7.33 |
+| `[0-9]+` | 2.99 | 2.53 | 2.46 |
+| `(\w+)@(\w+)\.com`, with groups | 11.2 | 4.67 | 5.00 |
+| `(?i)fox\|dog` | 5.16 | 4.10 | 4.40 |
+| `Sherlock\|Holmes`, no match | 3.32 | 2.28 | 2.32 |
+| compile a pattern with `\d{4}`, `\p{Greek}` and `\w` | 0.032 | 0.61 | 0.62 |
+
+Against `regex::Regex`, which picks a faster engine where it can:
+
+| Search | This crate | Rust | Rust with AVX2 |
+|:--|--:|--:|--:|
+| `[a-z]+ing` | 5.18 | 0.41 | 0.41 |
+| `\b\w+\b` | 38.8 | 4.75 | 4.65 |
+| `[0-9]+` | 2.99 | 0.059 | 0.059 |
+| `(\w+)@(\w+)\.com`, with groups | 11.2 | 0.031 | 0.030 |
+| `(?i)fox\|dog` | 5.16 | 0.107 | 0.104 |
+| `Sherlock\|Holmes`, no match | 3.32 | 0.013 | 0.011 |
+| compile the same pattern | 0.032 | 1.14 | 1.14 |
+
+Measured on an Intel Xeon at 2.2 GHz that other programs used too. Each number is the least of 15 runs. `\w` is slow
+here because a class is a list of ranges that is read from the start, and `\w` has 796 of them; the crate compiles a
+class into a small automaton over bytes. Compiling is fast here for the same reason.
+
+`cargo run --release --manifest-path bench/rust/Cargo.toml --bin meta` (or `--bin pikevm`) and `bazel run //bench`
+time the same source, [`bench/src/times.rs`](bench/src/times.rs).
+
+## FAQ
+
+### Is it ready for production?
+
+No. Rattle is a research preview, and this code has had no security audit and has no users yet.
+
+### Can I use it from Rust or C?
+
+No. Rattle looks like Rust, but it's a language of its own, and there is no C interface. Use `regex` there.
+
+### Is the parser proved?
+
+No. It is tested: it gives the crate's answers or the crate's refusal in every comparison. The proofs start at the
+tree, so a program that builds its tree itself, as [`example`](example) does, needs no trust in the parser.
+
+### Is the match the same as the crate's?
+
+In every test, yes, groups included. The proofs say that it is a match, that it starts as far left as any match, and
+that a pattern that matches somewhere is found. Which end the PikeVM prefers among the matches at that start is not
+proved yet.
+
+### Can a pattern make it slow?
+
+Not more than in proportion to the text: the PikeVM adds at most (length + 1) × (size + 3) threads, and that is proved.
+A large class such as `\w` makes each step slower, by the number of its ranges.
+
+### Do I have to read the proofs?
+
+No. Each build checks them, and refuses a proof with a hole or with an axiom that the build file doesn't list. None
+is listed here. Read the contracts in `src` and the definitions in `specs`.
+
+### What happens if I change the code?
+
+The build fails until the proofs fit again. `bazel run //regex_automata:regex_automata.dev` is faster than a build and
+lists the goals that are open, but it gives no verdict.
+
+### Why is there no CI badge?
+
+There is no CI. Checking the proofs needs a large machine, so each version is built and tested on a Linux machine
+before it is pushed.
+
+## Security
+
+Nobody has audited this code. If you think that you have found a security bug, please report it
+[privately](https://github.com/jiayaoqijia/regex-automata-rattle/security/advisories/new), and not in a public issue.
+[SECURITY.md](SECURITY.md) says what counts as one. A contract that is proved but says the wrong thing does.
+
+## Contributing
+
+Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) says what a change needs.
+
+## License and credits
+
+regex-automata-rattle is free software under the [GNU General Public License, version 3](LICENSE). You may use, study,
+change and share it. If you distribute a program that contains it, that program has to be under a compatible license,
+with its source.
+
+The graph, the PikeVM and the syntax follow [`regex-automata`](https://github.com/rust-lang/regex/tree/master/regex-automata)
+and [`regex-syntax`](https://github.com/rust-lang/regex/tree/master/regex-syntax) by Andrew Gallant and the Rust Project
+Developers, which are under the MIT or the Apache 2.0 license ([licenses](licenses)). The Unicode tables are Unicode
+16.0.0 data, under the [Unicode license](licenses/unicode/LICENSE-UNICODE). Neither has a part in this port.
+[THIRD_PARTY.md](THIRD_PARTY.md) says what comes from where.
+
+The layout of this page follows [mlkem-native](https://github.com/pq-code-package/mlkem-native) and
+[ETH2030](https://github.com/alt-research/eth2030).

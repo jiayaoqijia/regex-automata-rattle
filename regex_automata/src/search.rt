@@ -1,0 +1,364 @@
+// Copyright 2026 The regex-automata-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Searching text: `Regex`, with the names of the `regex` crate, its byte offsets, groups and iterators.
+//! `find` and `is_match` run the proved PikeVM; groups and iteration run a PikeVM that also keeps the positions of
+//! groups, which is tested against the crate.
+
+use super::parse;
+use super::{compile, holds, in_ranges, pike, Inst, Node};
+
+/// A slot that is not set.
+const UNSET: usize = usize::MAX;
+
+/// A compiled pattern.
+#[derive(Drop)]
+pub struct Regex {
+    node: Node,
+    prog: Vec<Inst>,
+    names: Vec<Vec<u32>>,
+}
+
+/// Why `Regex::new` refused a pattern.
+pub type Error = parse::Error;
+
+/// Where a match, or a group of it, is in the text, in bytes.
+#[derive(Clone, Copy, Drop)]
+pub struct Match {
+    start: usize,
+    end: usize,
+}
+
+impl Match {
+    pub fn start(&self) -> usize {
+        self.start
+    }
+
+    pub fn end(&self) -> usize {
+        self.end
+    }
+}
+
+/// The groups of a match: group 0 is the whole match.
+#[derive(Drop)]
+pub struct Captures {
+    slots: Vec<usize>,
+}
+
+impl Captures {
+    /// How many groups the pattern has, group 0 included.
+    pub fn len(&self) -> usize {
+        self.slots.len() / 2
+    }
+
+    /// Where group `i` matched, if it took part in the match.
+    pub fn get(&self, i: usize) -> Option<Match> {
+        let start = match self.slots.get(i.saturating_mul(2)) {
+            Some(v) => *v,
+            None => return None,
+        };
+        let end = match self.slots.get(i.saturating_mul(2).saturating_add(1)) {
+            Some(v) => *v,
+            None => return None,
+        };
+        if start == UNSET || end == UNSET {
+            return None;
+        }
+        Some(Match { start: start, end: end })
+    }
+}
+
+/// The characters of a text, and the byte offset of each of them and of the end.
+#[derive(Drop)]
+struct Decoded {
+    chars: Vec<u32>,
+    offsets: Vec<usize>,
+}
+
+fn decode(text: &str) -> Decoded {
+    let mut chars: Vec<u32> = Vec::new();
+    let mut offsets: Vec<usize> = Vec::new();
+    let mut at: usize = 0;
+    for c in text.chars() {
+        let v = c as u32;
+        chars.push(v);
+        offsets.push(at);
+        let width = if v < 0x80 { 1 } else if v < 0x800 { 2 } else if v < 0x10000 { 3 } else { 4 };
+        at = at.saturating_add(width);
+    }
+    offsets.push(at);
+    Decoded { chars: chars, offsets: offsets }
+}
+
+fn offset(d: &Decoded, i: usize) -> usize {
+    match d.offsets.get(i) {
+        Some(v) => *v,
+        None => UNSET,
+    }
+}
+
+impl Regex {
+    /// Compiles a pattern in the syntax of regex-syntax, as `regex::Regex::new` does.
+    pub fn new(pattern: &str) -> Result<Regex, Error> {
+        let mut chars: Vec<u32> = Vec::new();
+        for c in pattern.chars() {
+            chars.push(c as u32);
+        }
+        let (node, names) = parse::parse(&chars)?;
+        let prog = match compile(&node) {
+            Some(p) => p,
+            None => return Err(Error { kind: parse::TOO_BIG, at: 0 }),
+        };
+        Ok(Regex { node: node, prog: prog, names: names })
+    }
+
+    /// The tree of the pattern, on which `specs.Matches` defines what matches.
+    pub fn node(&self) -> &Node {
+        &self.node
+    }
+
+    /// How many groups the pattern has, group 0 included.
+    pub fn captures_len(&self) -> usize {
+        self.names.len().saturating_add(1)
+    }
+
+    /// The number of the group with this name.
+    pub fn group_index(&self, name: &str) -> Option<usize> {
+        let mut wanted: Vec<u32> = Vec::new();
+        for c in name.chars() {
+            wanted.push(c as u32);
+        }
+        let mut i: usize = 0;
+        while i < self.names.len() {
+            if let Some(n) = self.names.get(i) {
+                if !n.is_empty() && n.as_slice() == wanted.as_slice() {
+                    return Some(i.saturating_add(1));
+                }
+            }
+            i += 1;
+        }
+        None
+    }
+
+    /// Whether some part of the text matches.
+    pub fn is_match(&self, text: &str) -> bool {
+        self.find(text).is_some()
+    }
+
+    /// The leftmost-first match.
+    pub fn find(&self, text: &str) -> Option<Match> {
+        let d = decode(text);
+        let (found, _) = pike(&self.prog, &d.chars);
+        match found {
+            Some((s, e)) => Some(Match { start: offset(&d, s), end: offset(&d, e) }),
+            None => None,
+        }
+    }
+
+    /// The leftmost-first match, with its groups.
+    pub fn captures(&self, text: &str) -> Option<Captures> {
+        let d = decode(text);
+        let slots = self.slots_len();
+        match pike_slots(&self.prog, &d.chars, 0, slots) {
+            Some(found) => Some(self.to_bytes(&d, &found)),
+            None => None,
+        }
+    }
+
+    /// The matches that do not overlap, from left to right. An empty match right after the end of the previous one
+    /// is skipped, as in the crate.
+    pub fn find_iter(&self, text: &str) -> Vec<Match> {
+        let all = self.captures_iter(text);
+        let mut out: Vec<Match> = Vec::new();
+        for caps in all.iter() {
+            if let Some(m) = caps.get(0) {
+                out.push(m);
+            }
+        }
+        out
+    }
+
+    /// The matches that do not overlap, with their groups.
+    pub fn captures_iter(&self, text: &str) -> Vec<Captures> {
+        let d = decode(text);
+        let slots = self.slots_len();
+        let mut out: Vec<Captures> = Vec::new();
+        let mut at: usize = 0;
+        let mut last_end: usize = UNSET;
+        while at <= d.chars.len() {
+            let found = match pike_slots(&self.prog, &d.chars, at, slots) {
+                Some(f) => f,
+                None => break,
+            };
+            let s = match found.get(0) { Some(v) => *v, None => break };
+            let e = match found.get(1) { Some(v) => *v, None => break };
+            if s == e && e == last_end {
+                at = at.saturating_add(1);
+                continue;
+            }
+            out.push(self.to_bytes(&d, &found));
+            last_end = e;
+            at = e;
+        }
+        out
+    }
+
+    fn slots_len(&self) -> usize {
+        self.captures_len().saturating_mul(2)
+    }
+
+    fn to_bytes(&self, d: &Decoded, found: &[usize]) -> Captures {
+        let mut slots: Vec<usize> = Vec::new();
+        let mut i: usize = 0;
+        while i < found.len() {
+            let v = match found.get(i) { Some(v) => *v, None => UNSET };
+            slots.push(if v == UNSET { UNSET } else { offset(d, v) });
+            i += 1;
+        }
+        Captures { slots: slots }
+    }
+}
+
+// ---- The PikeVM with groups
+
+/// The threads of one position: their points, and for each its slots, one thread after the other.
+#[derive(Drop)]
+struct Threads {
+    pcs: Vec<usize>,
+    slots: Vec<usize>,
+}
+
+/// What the stack of `add_slots` holds: a point to go to, or a slot to put back.
+#[derive(Clone, Copy, Drop)]
+enum Frame {
+    Explore(usize),
+    Restore(usize, usize),
+}
+
+/// Adds the thread at point `pc`, with slots `scratch`, and the points that follow it at `at` without reading, in
+/// order of preference. `scratch` is as it was when it returns.
+fn add_slots(
+    prog: &[Inst], text: &[u32], at: usize, pc: usize, marks: &mut Vec<usize>, list: &mut Threads,
+    scratch: &mut Vec<usize>, stack: &mut Vec<Frame>,
+) {
+    let mark = at.saturating_add(1);
+    stack.clear();
+    stack.push(Frame::Explore(pc));
+    while let Some(frame) = stack.pop() {
+        match frame {
+            Frame::Restore(slot, old) => {
+                if let Some(s) = scratch.get_mut(slot) {
+                    *s = old;
+                }
+            }
+            Frame::Explore(p) => {
+                let seen = match marks.get_mut(p) {
+                    Some(m) => {
+                        if *m == mark {
+                            true
+                        } else {
+                            *m = mark;
+                            false
+                        }
+                    }
+                    None => true,
+                };
+                if seen {
+                    continue;
+                }
+                match prog.get(p) {
+                    Some(Inst::Split(a, b)) => {
+                        stack.push(Frame::Explore(*b));
+                        stack.push(Frame::Explore(*a));
+                    }
+                    Some(Inst::Save(slot, next)) => {
+                        if let Some(s) = scratch.get_mut(*slot) {
+                            stack.push(Frame::Restore(*slot, *s));
+                            *s = at;
+                        }
+                        stack.push(Frame::Explore(*next));
+                    }
+                    Some(Inst::Check(kind, next)) => {
+                        if at <= text.len() && holds(*kind, text, at) {
+                            stack.push(Frame::Explore(*next));
+                        }
+                    }
+                    Some(Inst::Char(_, _)) | Some(Inst::Match) => {
+                        list.pcs.push(p);
+                        list.slots.extend_from_slice(scratch);
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+}
+
+/// The leftmost-first match that starts at `from` or later, with its slots in characters.
+fn pike_slots(prog: &[Inst], text: &[u32], from: usize, slots: usize) -> Option<Vec<usize>> {
+    let n = prog.len();
+    let mut marks: Vec<usize> = vec![0; n];
+    let mut cur = Threads { pcs: Vec::new(), slots: Vec::new() };
+    let mut nxt = Threads { pcs: Vec::new(), slots: Vec::new() };
+    let mut scratch: Vec<usize> = vec![UNSET; slots];
+    let mut stack: Vec<Frame> = Vec::new();
+    let mut found: Option<Vec<usize>> = None;
+    let mut at = from;
+    loop {
+        if found.is_none() {
+            let mut k: usize = 0;
+            while k < scratch.len() {
+                if let Some(s) = scratch.get_mut(k) {
+                    *s = UNSET;
+                }
+                k += 1;
+            }
+            add_slots(prog, text, at, 0, &mut marks, &mut cur, &mut scratch, &mut stack);
+        }
+        if cur.pcs.is_empty() && found.is_some() {
+            break;
+        }
+        let c = match text.get(at) {
+            Some(v) => Some(*v),
+            None => None,
+        };
+        let mut k: usize = 0;
+        while k < cur.pcs.len() {
+            let pc = match cur.pcs.get(k) { Some(v) => *v, None => break };
+            let base = k.saturating_mul(slots);
+            // The slots of thread `k`.
+            let mut i: usize = 0;
+            while i < slots {
+                if let Some(s) = scratch.get_mut(i) {
+                    *s = match cur.slots.get(base.saturating_add(i)) { Some(v) => *v, None => UNSET };
+                }
+                i += 1;
+            }
+            match prog.get(pc) {
+                Some(Inst::Match) => {
+                    let mut copy: Vec<usize> = Vec::new();
+                    copy.extend_from_slice(&scratch);
+                    found = Some(copy);
+                    break;
+                }
+                Some(Inst::Char(ranges, next)) => {
+                    if let Some(x) = c {
+                        if in_ranges(ranges.as_slice(), x) {
+                            add_slots(prog, text, at.saturating_add(1), *next, &mut marks, &mut nxt, &mut scratch, &mut stack);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            k += 1;
+        }
+        core::mem::swap(&mut cur, &mut nxt);
+        nxt.pcs.clear();
+        nxt.slots.clear();
+        if at >= text.len() {
+            break;
+        }
+        at += 1;
+    }
+    found
+}

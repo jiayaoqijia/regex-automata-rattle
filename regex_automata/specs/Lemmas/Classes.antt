@@ -1,0 +1,47 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What a class or a sequence of them matches, said without `Matches`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.regex_automata.specs use Matches, in_ranges
+from Rattle.regex_automata.types use Cat, Class, Node
+from native.Bool use leb
+from native.List use get_or, length
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A class of one range has the characters from its first to its last.
+pub in_range : (lo hi c : ℕ) → in_ranges [ lo, hi ] c ≡ true → (lo ≤ c) × (c ≤ hi)
+in_range lo hi c h = grind h
+
+pub in_range_back : (lo hi c : ℕ) → lo ≤ c → c ≤ hi → in_ranges [ lo, hi ] c ≡ true
+in_range_back lo hi c a b = grind
+
+-- A class of one range matches one character, from its first to its last.
+pub class_span : (lo hi : ℕ) (text : List ℕ) (i j : ℕ) → Matches (Class [ lo, hi ]) text i j
+    → (j ≡ suc i) × (i < length text) × (lo ≤ get_or text i 0) × (get_or text i 0 ≤ hi)
+class_span lo hi text i j m =
+    let r = in_range lo hi (get_or text i 0) m.2 in
+    (m.0, m.1, r.0, r.1)
+
+-- Two classes of one range each, one after the other, match two characters in a row.
+pub pair_span : (a b c d : ℕ) (text : List ℕ) (i j : ℕ) → Matches (Cat (Class [ a, b ]) (Class [ c, d ])) text i j
+    → (suc i < length text) × (a ≤ get_or text i 0) × (get_or text i 0 ≤ b)
+      × (c ≤ get_or text (suc i) 0) × (get_or text (suc i) 0 ≤ d) × (j ≡ suc (suc i))
+pair_span a b c d text i j m =
+    let x = class_span a b text i m.0 m.1 in
+    let y = class_span c d text m.0 j m.2 in
+    let at : m.0 ≡ suc i = x.0 in
+    let lt : suc i < length text = subst (λ k. k < length text) at y.1 in
+    let lo : c ≤ get_or text (suc i) 0 = subst (λ k. c ≤ get_or text k 0) at y.2 in
+    let hi : get_or text (suc i) 0 ≤ d = subst (λ k. get_or text k 0 ≤ d) at y.3 in
+    (lt, x.2, x.3, lo, hi, y.0 ∙ ap suc at)
+
+-- And two characters in a row of the classes are such a match.
+pub pair_back : (a b c d : ℕ) (text : List ℕ) (i : ℕ) → suc i < length text
+    → a ≤ get_or text i 0 → get_or text i 0 ≤ b → c ≤ get_or text (suc i) 0 → get_or text (suc i) 0 ≤ d
+    → Matches (Cat (Class [ a, b ]) (Class [ c, d ])) text i (suc (suc i))
+pair_back a b c d text i lt h1 h2 h3 h4 =
+    (suc i, (refl, omega, in_range_back a b (get_or text i 0) h1 h2), (refl, lt, in_range_back c d (get_or text (suc i) 0) h3 h4))

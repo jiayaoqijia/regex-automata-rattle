@@ -1,0 +1,14 @@
+# Writes what the Rust crate regex gives, for the tests, and checks the definition of matching against its PikeVM.
+[package]
+name = "oracle"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+default-run = "oracle"
+
+[dependencies]
+regex = "=1.13.2"
+regex-automata = "=0.4.19"
+regex-syntax = "=0.8.12"
+toml = "=1.2.3"

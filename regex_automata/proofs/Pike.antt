@@ -1,0 +1,417 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `pike` goes through the states of `specs`: ScanInv at each position, ReadyInv once the new thread is added,
+-- LoopK while the threads are stepped, AfterK after them, and PikeOk at the end.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use None, Option, Some, ⊤
+from Rattle.regex_automata.specs use
+    AfterK, AtMost, Closed, Complete, Earlier, Extends, FoundOk, Has, Live, ListOk, LoopK, MarksBelow, PikeOk, ReadyInv,
+    ScanInv, Walk, bound, cost, in_ranges, unset
+from Rattle.regex_automata.crate.proofs.Walks use
+    closure, has_extends, has_le, walk_bound, walk_last, walk_mono, walk_pc, walk_prefix
+from Rattle.regex_automata.types use Char, Check, Inst, Match, Save, Split
+from native.Bool use eqb
+from native.List use get_or, get_or-eq_default, length
+from native.Nat use add-mul, mul-le-mul_right
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Instructions
+
+pub match_not_char : (r : List ℕ) (nx : ℕ) → Match ≡ Char r nx → ⊥
+match_not_char r nx e =
+    subst (λ i. elim i [ Char _ _ ↦ ⊥ | Check _ _ ↦ ⊤ | Split _ _ ↦ ⊤ | Save _ _ ↦ ⊤ | Match ↦ ⊤ ]) e tt
+
+pub char_inj : (r r' : List ℕ) (nx nx' : ℕ) → Char r nx ≡ Char r' nx' → (r ≡ r') × (nx ≡ nx')
+char_inj r r' nx nx' e =
+    (ap (λ i. elim i [ Char a _ ↦ a | Check _ _ ↦ r | Split _ _ ↦ r | Save _ _ ↦ r | Match ↦ r ]) e,
+     ap (λ i. elim i [ Char _ b ↦ b | Check _ _ ↦ nx | Split _ _ ↦ nx | Save _ _ ↦ nx | Match ↦ nx ]) e)
+
+pub char_lt : (prog : List Inst) (q : ℕ) (r : List ℕ) (nx : ℕ) → get_or prog q Match ≡ Char r nx → q < length prog
+char_lt prog q r nx e =
+    let cases : (q < length prog) ⊎ (length prog ≤ q) = omega in
+    elim cases [
+      | inl lt ↦ lt
+      | inr ge ↦ absurd (match_not_char r nx (sym (get_or-eq_default prog Match ge) ∙ e))
+    ]
+
+-- ---- The match found
+
+pub atmost_le : (xs : List ℕ) (a b : ℕ) → AtMost xs a → a ≤ b → AtMost xs b
+atmost_le xs a b h le x lt = omega (h x lt, le)
+
+pub atmost_nil : (a : ℕ) → AtMost [] a
+atmost_nil a x lt = absurd omega
+
+pub atmost_bound : (prog : List Inst) (text : List ℕ) (found : Option (ℕ × ℕ)) (at : ℕ) (starts : List ℕ)
+    → FoundOk prog text found at starts → AtMost starts at → AtMost starts (bound found at)
+atmost_bound prog text None at starts f a = a
+atmost_bound prog text (Some te) at starts f a = f.1
+
+pub bound_le : (prog : List Inst) (text : List ℕ) (found : Option (ℕ × ℕ)) (at : ℕ) (starts : List ℕ)
+    → FoundOk prog text found at starts → bound found at ≤ at
+bound_le prog text None at starts f = omega
+bound_le prog text (Some te) at starts f = f.0
+
+pub found_mono : (prog : List Inst) (text : List ℕ) (found : Option (ℕ × ℕ)) (a b : ℕ) (starts : List ℕ)
+    → FoundOk prog text found a starts → a ≤ b → FoundOk prog text found b starts
+found_mono prog text None a b starts f le = tt
+found_mono prog text (Some te) a b starts f le = (omega (f.0, le), f.1, f.2)
+
+pub found_retarget : (prog : List Inst) (text : List ℕ) (found : Option (ℕ × ℕ)) (at : ℕ) (starts starts' : List ℕ)
+    → FoundOk prog text found at starts → AtMost starts' (bound found at) → FoundOk prog text found at starts'
+found_retarget prog text None at starts starts' f a = tt
+found_retarget prog text (Some te) at starts starts' f a = (f.0, a, f.2)
+
+pub pair_of : (te : ℕ × ℕ) (t e : ℕ) → Some te ≡ Some (t, e) → (te.0 ≡ t) × (te.1 ≡ e)
+pair_of te t e eq =
+    let p : te ≡ (t, e) = ap (λ o. elim o [ None ↦ te | Some x ↦ x ]) eq in
+    (ap (λ x. x.0) p, ap (λ x. x.1) p)
+
+pub some_not_none : (te : ℕ × ℕ) → Some te ≡ None → ⊥
+some_not_none te e = subst (λ o. elim o [ None ↦ ⊥ | Some _ ↦ ⊤ ]) e tt
+
+pub found_walk : (prog : List Inst) (text : List ℕ) (found : Option (ℕ × ℕ)) (at : ℕ) (starts : List ℕ)
+    → FoundOk prog text found at starts → (t e : ℕ) → found ≡ Some (t, e)
+    → (p : ℕ) × (p < length prog) × (get_or prog p Match ≡ Match) × (w : List Bool) × Walk prog text 0 t w p e
+found_walk prog text None at starts f t e eq = absurd (some_not_none (t, e) (sym eq))
+found_walk prog text (Some te) at starts f t e eq =
+    let pe = pair_of te t e eq in
+    rw (sym pe.0, sym pe.1) f.2
+
+pub found_le : (prog : List Inst) (text : List ℕ) (found : Option (ℕ × ℕ)) (at : ℕ) (starts : List ℕ)
+    → FoundOk prog text found at starts → (t e : ℕ) → found ≡ Some (t, e) → t ≤ at
+found_le prog text None at starts f t e eq = absurd (some_not_none (t, e) (sym eq))
+found_le prog text (Some te) at starts f t e eq = let pe = pair_of te t e eq in omega (f.0, pe.0)
+
+pub within_of : (prog : List Inst) (text : List ℕ) (found : Option (ℕ × ℕ)) (at : ℕ) (starts : List ℕ)
+    → FoundOk prog text found at starts → at ≤ length text → (t e : ℕ) → found ≡ Some (t, e)
+    → (t ≤ e) × (e ≤ length text)
+within_of prog text found at starts f le t e eq =
+    let fw = found_walk prog text found at starts f t e eq in
+    let tl = found_le prog text found at starts f t e eq in
+    let m = walk_mono prog text 0 t fw.3 fw.0 e fw.4 in
+    (m, elim (walk_bound prog text 0 t fw.3 fw.0 e fw.4) [
+      | inl x ↦ omega (x, tl, le)
+      | inr y ↦ y
+    ])
+
+pub live_down : (found : Option (ℕ × ℕ)) (s t at : ℕ) → s < t → t ≤ bound found at → Live found s
+live_down None s t at lt le = tt
+live_down (Some te) s t at lt le = omega (lt, le)
+
+pub live_or : (found : Option (ℕ × ℕ)) (s : ℕ) → Live found s ⊎ elim found [ None ↦ ⊥ | Some te ↦ te.0 ≤ s ]
+live_or None s = inl tt
+live_or (Some te) s =
+    let cases : (s < te.0) ⊎ (te.0 ≤ s) = omega in
+    elim cases [
+      | inl lt ↦ inl lt
+      | inr ge ↦ inr ge
+    ]
+
+pub earlier_down : (found : Option (ℕ × ℕ)) (t s at : ℕ) → elim found [ None ↦ ⊥ | Some te ↦ te.0 ≤ s ]
+    → t ≤ bound found at → t ≤ s
+earlier_down None t s at h le = absurd h
+earlier_down (Some te) t s at h le = omega (h, le)
+
+pub earlier_some : (found : Option (ℕ × ℕ)) (t e s : ℕ) → elim found [ None ↦ ⊥ | Some te ↦ te.0 ≤ s ]
+    → found ≡ Some (t, e) → t ≤ s
+earlier_some None t e s h eq = absurd h
+earlier_some (Some te) t e s h eq = let pe = pair_of te t e eq in omega (h, pe.0)
+
+pub earlier_none : (found : Option (ℕ × ℕ)) (s : ℕ) → elim found [ None ↦ ⊥ | Some te ↦ te.0 ≤ s ] → found ≡ None → ⊥
+earlier_none None s h eq = h
+earlier_none (Some te) s h eq = some_not_none te eq
+
+-- ---- Marks
+
+pub unset_le : (xs : List ℕ) (v : ℕ) → unset xs v ≤ length xs
+unset_le [] v = omega
+unset_le (x ∷ r) v = go (eqb x v) (unset_le r v)
+  where
+    go : (b : Bool) → unset r v ≤ length r → cond b (unset r v) (suc (unset r v)) ≤ length (x ∷ r)
+    go true ih = omega
+    go false ih = omega
+
+pub listok_nil : (prog : List Inst) (text : List ℕ) (a : ℕ) (marks : List ℕ) → length marks ≡ length prog
+    → MarksBelow marks a → ListOk prog text a marks [] []
+listok_nil prog text a marks l b =
+    (l, refl, λ p lp. (λ e. absurd (omega (b p, e)), λ i. absurd (omega i.1)), λ p. omega (b p),
+     λ x lx. absurd omega, λ x y le ly. absurd omega, λ x lx. absurd omega, λ x lx. absurd omega)
+
+-- ---- The states
+
+pub scan_init : (prog : List Inst) (text marks : List ℕ) → length marks ≡ length prog → ((p : ℕ) → get_or marks p 0 ≡ 0)
+    → ScanInv prog text 0 marks [] [] [] [] [] None 0
+scan_init prog text marks l z =
+    let u = unset_le marks 1 in
+    (omega, listok_nil prog text 0 marks l (λ p. omega (z p)), atmost_nil 0, refl, refl, refl,
+     λ s ls. absurd omega, λ s e p le. absurd omega, tt, omega (u, l))
+
+pub ready_skip :
+    (prog : List Inst) (text : List ℕ) (at : ℕ) (marks cur cur_s nxt nxt_s stack : List ℕ) (te : ℕ × ℕ) (steps : ℕ)
+    → ScanInv prog text at marks cur cur_s nxt nxt_s stack (Some te) steps
+    → ReadyInv prog text at marks cur cur_s nxt nxt_s stack (Some te) steps
+ready_skip prog text at marks cur cur_s nxt nxt_s stack te steps s =
+    (s.0, s.1, s.2, s.3, s.4, s.5, λ s' ls live p lp w wk. s.6 s' (omega (live, s.8.0)) live p lp w wk, s.7, s.8, s.9)
+
+pub ready_add :
+    (prog : List Inst) (text : List ℕ) (at : ℕ) (marks cur cur_s nxt nxt_s stack : List ℕ) (steps : ℕ)
+      (marks' cur' cur_s' stack' : List ℕ) (steps' : ℕ)
+    → ScanInv prog text at marks cur cur_s nxt nxt_s stack None steps
+    → stack' ≡ [] → ListOk prog text at marks' cur' cur_s' → AtMost cur_s' at
+    → Extends cur cur' → Extends cur_s cur_s' → (0 < length prog → Has cur' cur_s' 0 at)
+    → steps' + cost marks' at ≤ steps + cost marks at
+    → ReadyInv prog text at marks' cur' cur_s' nxt nxt_s stack' None steps'
+ready_add prog text at marks cur cur_s nxt nxt_s stack steps marks' cur' cur_s' stack' steps' s st l a ep es added c =
+    (s.0, l, a, s.3, s.4, st, complete, s.7, tt, omega (s.9, c))
+  where
+    complete : Complete prog text cur' cur_s' None (at + 1) at
+    complete s' ls live p lp w wk =
+      let cases : (s' < at) ⊎ (s' ≡ at) = omega in
+      elim cases [
+        | inl lt ↦ has_extends cur cur_s cur' cur_s' p s' s.1.1 ep es (s.6 s' lt live p lp w wk)
+        | inr e ↦
+          let wk' : Walk prog text 0 at w p at = subst (λ t. Walk prog text 0 t w p at) e wk in
+          let h = closure prog text cur' cur_s' at 0 at w p l.4 (added (omega lp)) wk' lp in
+          has_le cur' cur_s' p at s' h (omega e)
+      ]
+
+pub k_init :
+    (prog : List Inst) (text : List ℕ) (at : ℕ) (marks cur cur_s nxt nxt_s stack : List ℕ) (found : Option (ℕ × ℕ))
+      (steps : ℕ)
+    → ReadyInv prog text at marks cur cur_s nxt nxt_s stack found steps
+    → LoopK prog text at 0 marks cur cur_s nxt nxt_s stack found steps
+k_init prog text at marks cur cur_s nxt nxt_s stack found steps r =
+    let u = unset_le marks (suc (at + 1)) in
+    let m = add-mul (at + 1) 1 (length prog) in
+    rw (r.3, r.4)
+      (r.0, omega, r.1.1, r.1.5, r.1.6, r.1.7, atmost_bound prog text found at cur_s r.8 r.2, r.2, r.6, r.7, r.8,
+       listok_nil prog text (at + 1) marks r.1.0 (λ p. omega (r.1.3 p)), r.5, atmost_nil (bound found at),
+       λ x a b. atmost_nil (get_or cur_s x 0), λ x lt. absurd omega, λ x lt. absurd omega,
+       omega (r.9, u, m, r.1.0), λ le. omega (r.9))
+
+-- A thread that adds nothing to the next list.
+pub k_same :
+    (prog : List Inst) (text : List ℕ) (at k : ℕ) (marks cur cur_s nxt nxt_s stack : List ℕ) (found : Option (ℕ × ℕ))
+      (steps : ℕ)
+    → LoopK prog text at k marks cur cur_s nxt nxt_s stack found steps → k < length cur
+    → get_or prog (get_or cur k 0) Match ≢ Match
+    → ((r : List ℕ) → (nx : ℕ) → get_or prog (get_or cur k 0) Match ≡ Char r nx → at < length text
+      → in_ranges r (get_or text at 0) ≡ true → ⊥)
+    → LoopK prog text at (k + 1) marks cur cur_s nxt nxt_s stack found steps
+k_same prog text at k marks cur cur_s nxt nxt_s stack found steps l lk nm nc =
+    (l.0, omega, l.2, l.3, l.4, l.5, l.6, l.7, l.8, l.9, l.10, l.11, l.12, l.13, λ x a b. l.14 x (omega a) b, f15, f16,
+     l.17, l.18)
+  where
+    f15 : (x : ℕ) → x < k + 1 → get_or prog (get_or cur x 0) Match ≢ Match
+    f15 x lt =
+      let cases : (x < k) ⊎ (x ≡ k) = omega in
+      elim cases [
+        | inl lx ↦ l.15 x lx
+        | inr e ↦ subst (λ y. get_or prog (get_or cur y 0) Match ≢ Match) (sym e) nm
+      ]
+    f16 : (x : ℕ) → x < k + 1 → (r : List ℕ) → (nx : ℕ) → get_or prog (get_or cur x 0) Match ≡ Char r nx
+        → at < length text → in_ranges r (get_or text at 0) ≡ true → nx < length prog
+        → Has nxt nxt_s nx (get_or cur_s x 0)
+    f16 x lt r nx e lt2 hit lnx =
+      let cases : (x < k) ⊎ (x ≡ k) = omega in
+      elim cases [
+        | inl lx ↦ l.16 x lx r nx e lt2 hit lnx
+        | inr ex ↦ absurd (nc r nx (subst (λ y. get_or prog (get_or cur y 0) Match ≡ Char r nx) ex e) lt2 hit)
+      ]
+
+-- A thread that reads its character and is added to the next list.
+pub k_add :
+    (prog : List Inst) (text : List ℕ) (at k : ℕ) (marks cur cur_s nxt nxt_s stack : List ℕ) (found : Option (ℕ × ℕ))
+      (steps : ℕ) (marks' nxt' nxt_s' stack' : List ℕ) (steps' : ℕ) (r0 : List ℕ) (nx0 : ℕ)
+    → LoopK prog text at k marks cur cur_s nxt nxt_s stack found steps → k < length cur
+    → get_or prog (get_or cur k 0) Match ≡ Char r0 nx0 → at < length text
+    → stack' ≡ [] → ListOk prog text (at + 1) marks' nxt' nxt_s' → AtMost nxt_s' (get_or cur_s k 0)
+    → Extends nxt nxt' → Extends nxt_s nxt_s' → (nx0 < length prog → Has nxt' nxt_s' nx0 (get_or cur_s k 0))
+    → steps' + cost marks' (at + 1) ≤ steps + cost marks (at + 1)
+    → LoopK prog text at (k + 1) marks' cur cur_s nxt' nxt_s' stack' found steps'
+k_add prog text at k marks cur cur_s nxt nxt_s stack found steps marks' nxt' nxt_s' stack' steps' r0 nx0 l lk ec lt0 st lo a
+    ep es added c =
+    let lks : k < length cur_s = omega (l.2, lk) in
+    (l.0, omega, l.2, l.3, l.4, l.5, l.6, l.7, l.8, l.9, l.10, lo, st, λ z lz. omega (a z lz, l.6 k lks), f14, f15, f16,
+     omega (l.17, c), λ le. absurd omega)
+  where
+    f14 : (x : ℕ) → k + 1 ≤ x → x < length cur → AtMost nxt_s' (get_or cur_s x 0)
+    f14 x b1 b2 z lz = omega (a z lz, l.3 k x (omega b1) (omega (l.2, b2)))
+    f15 : (x : ℕ) → x < k + 1 → get_or prog (get_or cur x 0) Match ≢ Match
+    f15 x lt =
+      let cases : (x < k) ⊎ (x ≡ k) = omega in
+      elim cases [
+        | inl lx ↦ l.15 x lx
+        | inr e ↦ λ m. match_not_char r0 nx0 (sym m ∙ subst (λ y. get_or prog (get_or cur y 0) Match ≡ Char r0 nx0) (sym e) ec)
+      ]
+    f16 : (x : ℕ) → x < k + 1 → (r : List ℕ) → (nx : ℕ) → get_or prog (get_or cur x 0) Match ≡ Char r nx
+        → at < length text → in_ranges r (get_or text at 0) ≡ true → nx < length prog
+        → Has nxt' nxt_s' nx (get_or cur_s x 0)
+    f16 x lt r nx e lt2 hit lnx =
+      let cases : (x < k) ⊎ (x ≡ k) = omega in
+      elim cases [
+        | inl lx ↦ has_extends nxt nxt_s nxt' nxt_s' nx (get_or cur_s x 0) l.11.1 ep es (l.16 x lx r nx e lt2 hit lnx)
+        | inr ex ↦
+          let e' : Char r nx ≡ Char r0 nx0 = sym (subst (λ y. get_or prog (get_or cur y 0) Match ≡ Char r nx) ex e) ∙ ec in
+          let i = char_inj r r0 nx nx0 e' in
+          let h = added (omega (i.1, lnx)) in
+          rw (i.1, ex) h
+      ]
+
+pub k_match :
+    (prog : List Inst) (text : List ℕ) (at k : ℕ) (marks cur cur_s nxt nxt_s stack : List ℕ) (found : Option (ℕ × ℕ))
+      (steps : ℕ)
+    → LoopK prog text at k marks cur cur_s nxt nxt_s stack found steps → k < length cur
+    → get_or prog (get_or cur k 0) Match ≡ Match
+    → AfterK prog text at marks nxt nxt_s stack (Some (get_or cur_s k 0, at)) steps
+k_match prog text at k marks cur cur_s nxt nxt_s stack found steps l lk me =
+    let t = get_or cur_s k 0 in
+    let lks : k < length cur_s = omega (l.2, lk) in
+    let tb : t ≤ bound found at = l.6 k lks in
+    let rch = l.5 k lk in
+    (l.0, l.11, l.12, atmost_le nxt_s (bound found at) at l.13 (bound_le prog text found at cur_s l.10), complete, earlier,
+     (l.7 k lks, l.14 k omega lk, (get_or cur k 0, l.4 k lk, me, rch.0, rch.1)), l.17, l.18)
+  where
+    complete : Complete prog text nxt nxt_s (Some (get_or cur_s k 0, at)) (at + 1) (at + 1)
+    complete s ls live p lp w wk =
+      let tb : get_or cur_s k 0 ≤ bound found at = l.6 k (omega (l.2, lk)) in
+      let last = walk_last prog text 0 s w p at wk (omega ls) in
+      let lq = char_lt prog last.1 last.2 last.3 last.6 in
+      let h1 = l.8 s (omega ls) (live_down found s (get_or cur_s k 0) at live tb) last.1 lq last.0 last.5 in
+      let cases : (h1.0 < k) ⊎ (k ≤ h1.0) = omega in
+      elim cases [
+        | inl xk ↦
+          let lnx = walk_pc prog text last.3 (at + 1) last.4 p (at + 1) last.9 lp in
+          let e' = ap (λ y. get_or prog y Match) h1.2 ∙ last.6 in
+          let hn = l.16 h1.0 xk last.2 last.3 e' last.7 last.8 lnx in
+          has_le nxt nxt_s p (get_or cur_s h1.0 0) s
+            (closure prog text nxt nxt_s (at + 1) last.3 (get_or cur_s h1.0 0) last.4 p l.11.4 hn last.9 lp) h1.3
+        | inr kx ↦ absurd (omega (l.3 k h1.0 kx (omega (l.2, h1.1)), h1.3, live))
+      ]
+    earlier : Earlier prog text (Some (get_or cur_s k 0, at)) (at + 1)
+    earlier s e p le lp me' w wk =
+      let tb : get_or cur_s k 0 ≤ bound found at = l.6 k (omega (l.2, lk)) in
+      let cases : (e < at) ⊎ (e ≡ at) = omega in
+      elim cases [
+        | inl lt ↦ earlier_down found (get_or cur_s k 0) s at (l.9 s e p lt lp me' w wk) tb
+        | inr ea ↦
+          let wk' : Walk prog text 0 s w p at = subst (λ x. Walk prog text 0 s w p x) ea wk in
+          let ms = walk_mono prog text 0 s w p at wk' in
+          let c2 : (get_or cur_s k 0 ≤ s) ⊎ (s < get_or cur_s k 0) = omega in
+          elim c2 [
+            | inl ok ↦ ok
+            | inr lt2 ↦
+              let h = l.8 s (omega ms) (live_down found s (get_or cur_s k 0) at lt2 tb) p lp w wk' in
+              let c3 : (h.0 < k) ⊎ (k ≤ h.0) = omega in
+              elim c3 [
+                | inl xk ↦ absurd (l.15 h.0 xk (ap (λ y. get_or prog y Match) h.2 ∙ me'))
+                | inr kx ↦ omega (l.3 k h.0 kx (omega (l.2, h.1)), h.3)
+              ]
+          ]
+      ]
+
+pub k_end :
+    (prog : List Inst) (text : List ℕ) (at k : ℕ) (marks cur cur_s nxt nxt_s stack : List ℕ) (found : Option (ℕ × ℕ))
+      (steps : ℕ)
+    → LoopK prog text at k marks cur cur_s nxt nxt_s stack found steps → length cur ≤ k
+    → AfterK prog text at marks nxt nxt_s stack found steps
+k_end prog text at k marks cur cur_s nxt nxt_s stack found steps l lk =
+    (l.0, l.11, l.12, atmost_le nxt_s (bound found at) at l.13 (bound_le prog text found at cur_s l.10), complete, earlier,
+     found_retarget prog text found at cur_s nxt_s l.10 l.13, l.17, l.18)
+  where
+    complete : Complete prog text nxt nxt_s found (at + 1) (at + 1)
+    complete s ls live p lp w wk =
+      let last = walk_last prog text 0 s w p at wk (omega ls) in
+      let lq = char_lt prog last.1 last.2 last.3 last.6 in
+      let h1 = l.8 s (omega ls) live last.1 lq last.0 last.5 in
+      let lnx = walk_pc prog text last.3 (at + 1) last.4 p (at + 1) last.9 lp in
+      let e' = ap (λ y. get_or prog y Match) h1.2 ∙ last.6 in
+      let hn = l.16 h1.0 (omega (h1.1, lk)) last.2 last.3 e' last.7 last.8 lnx in
+      has_le nxt nxt_s p (get_or cur_s h1.0 0) s
+        (closure prog text nxt nxt_s (at + 1) last.3 (get_or cur_s h1.0 0) last.4 p l.11.4 hn last.9 lp) h1.3
+    earlier : Earlier prog text found (at + 1)
+    earlier s e p le lp me w wk =
+      let cases : (e < at) ⊎ (e ≡ at) = omega in
+      elim cases [
+        | inl lt ↦ l.9 s e p lt lp me w wk
+        | inr ea ↦
+          let wk' : Walk prog text 0 s w p at = subst (λ x. Walk prog text 0 s w p x) ea wk in
+          let ms = walk_mono prog text 0 s w p at wk' in
+          elim (live_or found s) [
+            | inl live ↦
+              let h = l.8 s (omega ms) live p lp w wk' in
+              absurd (l.15 h.0 (omega (h.1, lk)) (ap (λ y. get_or prog y Match) h.2 ∙ me))
+            | inr done ↦ done
+          ]
+      ]
+
+pub next_pos :
+    (prog : List Inst) (text : List ℕ) (at : ℕ) (marks nxt nxt_s stack : List ℕ) (found : Option (ℕ × ℕ)) (steps : ℕ)
+    → AfterK prog text at marks nxt nxt_s stack found steps → at < length text
+    → ScanInv prog text (at + 1) marks nxt nxt_s [] [] stack found steps
+next_pos prog text at marks nxt nxt_s stack found steps a lt =
+    (omega, a.1, atmost_le nxt_s at (at + 1) a.3 omega, refl, refl, a.2, a.4, a.5,
+     found_mono prog text found at (at + 1) nxt_s a.6 omega, a.7)
+
+-- ---- The end
+
+pub final_empty :
+    (prog : List Inst) (text : List ℕ) (at : ℕ) (marks cur cur_s nxt nxt_s stack : List ℕ) (te : ℕ × ℕ) (steps : ℕ)
+    → ReadyInv prog text at marks cur cur_s nxt nxt_s stack (Some te) steps → length cur ≡ 0
+    → PikeOk prog text (Some te) steps
+final_empty prog text at marks cur cur_s nxt nxt_s stack te steps r empty =
+    (found_walk prog text (Some te) at cur_s r.8, first, λ eq. absurd (some_not_none te eq), bound,
+     within_of prog text (Some te) at cur_s r.8 r.0)
+  where
+    first : (t e : ℕ) → Some te ≡ Some (t, e) → (s e2 p : ℕ) → s < t → p < length prog → get_or prog p Match ≡ Match
+        → (w : List Bool) → Walk prog text 0 s w p e2 → ⊥
+    first t e eq s e2 p lt lp me w wk =
+      let pe = pair_of te t e eq in
+      let cases : (e2 < at) ⊎ (at ≤ e2) = omega in
+      elim cases [
+        | inl le ↦ absurd (omega (r.7 s e2 p le lp me w wk, pe.0, lt))
+        | inr ge ↦
+          let pre = walk_prefix prog text 0 s w p e2 at wk (omega (pe.0, lt, r.8.0)) ge in
+          let lq = walk_pc prog text pre.1 at pre.2 p e2 pre.4 lp in
+          let h = r.6 s (omega (pe.0, lt, r.8.0)) (omega (pe.0, lt)) pre.1 lq pre.0 pre.3 in
+          absurd (omega (h.1, empty))
+      ]
+    bound : steps ≤ (length text + 1) * length prog
+    bound =
+      let le1 : at + 1 ≤ length text + 1 = omega r.0 in
+      let m = mul-le-mul_right (length prog) le1 in omega (r.9, m)
+
+pub final_end :
+    (prog : List Inst) (text : List ℕ) (at : ℕ) (marks nxt nxt_s stack : List ℕ) (found : Option (ℕ × ℕ)) (steps : ℕ)
+    → AfterK prog text at marks nxt nxt_s stack found steps → at ≡ length text → PikeOk prog text found steps
+final_end prog text at marks nxt nxt_s stack found steps a ea =
+    (found_walk prog text found at nxt_s a.6, first, none, bound, within_of prog text found at nxt_s a.6 a.0)
+  where
+    first : (t e : ℕ) → found ≡ Some (t, e) → (s e2 p : ℕ) → s < t → p < length prog → get_or prog p Match ≡ Match
+        → (w : List Bool) → Walk prog text 0 s w p e2 → ⊥
+    first t e eq s e2 p lt lp me w wk =
+      let tl = found_le prog text found at nxt_s a.6 t e eq in
+      let b = walk_bound prog text 0 s w p e2 wk in
+      let le2 : e2 < at + 1 = elim b [
+        | inl x ↦ omega (x, lt, tl)
+        | inr y ↦ omega (y, ea)
+      ] in
+      absurd (omega (earlier_some found t e s (a.5 s e2 p le2 lp me w wk) eq, lt))
+    none : found ≡ None → (s e p : ℕ) → s < length text + 1 → p < length prog → get_or prog p Match ≡ Match
+        → (w : List Bool) → Walk prog text 0 s w p e → ⊥
+    none eq s e p ls lp me w wk =
+      let b = walk_bound prog text 0 s w p e wk in
+      let le2 : e < at + 1 = elim b [
+        | inl x ↦ omega (x, ls, ea)
+        | inr y ↦ omega (y, ea)
+      ] in
+      earlier_none found s (a.5 s e p le2 lp me w wk) eq
+    bound : steps ≤ (length text + 1) * length prog
+    bound = let m : (at + 1) * length prog ≡ (length text + 1) * length prog = ap (λ x. (x + 1) * length prog) ea in
+      omega (a.8 (omega ea), m)

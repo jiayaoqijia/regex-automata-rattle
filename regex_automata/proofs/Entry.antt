@@ -1,0 +1,69 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget, inl, inr, ◌≡◌
+mod Entry ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌
+from Rattle.regex_automata.crate.needs use impl-Node-entry-returns-goal
+from Rattle.regex_automata.crate.proofs.Sizes use chain_entry_code, entry_free, entry_pass
+from Rattle.regex_automata.specs use entry, size
+from native.Bool use eqb
+from std.Bool use cond
+
+pub impl-Node-entry-returns {𝓁} : impl-Node-entry-returns-goal {𝓁}
+impl-Node-entry-returns known =
+    elim known.match-self.branch [
+      | inl way ↦ grind (way.in-Empty.is, way.value-is)
+      | inr (inl way) ↦
+        elim way.if-passes.branch [
+          | inl w ↦
+            grind (way.in-Cat.is, way.value-is, way.deref-a.ensures.value, way.passes.ensures.value, w.if-passes.is,
+              w.deref-b.ensures.value, w.deref-a-then-passes.ensures.value, w.size_of.ensures.value,
+              w.entry.ensures.value, w.value-is,
+              entry_pass way.in-Cat.field-0 known.args.base (entry way.in-Cat.field-1 (known.args.base + size way.in-Cat.field-0) known.args.next))
+          | inr w ↦
+            grind (way.in-Cat.is, way.value-is, way.deref-a.ensures.value, way.passes.ensures.value, w.if-passes.is,
+              w.deref-a-else-passes.ensures.value, w.entry-else-passes.ensures.value, w.value-is,
+              entry_free way.in-Cat.field-0 known.args.base
+                (entry way.in-Cat.field-1 (known.args.base + size way.in-Cat.field-0) known.args.next) 0
+                (grind (way.passes.ensures.value, w.if-passes.is, way.deref-a.ensures.value)))
+        ]
+      | inr (inr (inl way)) ↦
+        let a = way.in-Repeat.field-3 in
+        let low = way.in-Repeat.field-0 in
+        let base = known.args.base in
+        let sa : way.size_of-sa.result ≡ size a = grind (way.size_of-sa.ensures.value, way.deref-a-in-Repeat.ensures.value) in
+        elim way.match-high.branch [
+          | inl w ↦
+            let top = w.in-Some.field-0 in
+            let d : w.if-top-low.d ≡ top - low =
+              elim w.if-top-low.branch [
+                | inl v ↦ grind (v.if-top-low.is, v.d.is, v.d-is, w.top.is, way.low.is)
+                | inr v ↦ grind (v.if-top-low.is, v.d-is, w.top.is, way.low.is)
+              ] in
+            let ce : w.if-d-eq0.ce ≡ cond (eqb (top - low) 0) known.args.next (base + low * size a) =
+              elim w.if-d-eq0.branch [
+                | inl v ↦ grind (v.if-d-eq0.is, v.ce-is, d)
+                | inr v ↦ grind (v.if-d-eq0.is, v.ce.is, v.ce-is, d, sa, way.low.is)
+              ] in
+            grind (way.in-Repeat.is, w.in-Some.is, way.value-is, w.value-is, w.copies_entry.ensures.value,
+              w.deref-a-in-Some.ensures.value, way.low.is, ce,
+              chain_entry_code (top - low) (base + low * size a) known.args.next)
+          | inr w ↦
+            elim w.if-low-eq0.branch [
+              | inl v ↦ grind (way.in-Repeat.is, w.in-None.is, way.value-is, w.value-is, v.if-low-eq0.is, v.value-is, way.low.is)
+              | inr v ↦
+                grind (way.in-Repeat.is, w.in-None.is, way.value-is, w.value-is, v.if-low-eq0.is, v.value-is, way.low.is,
+                  v.copies_entry-else-low-eq0.ensures.value, v.deref-a-else-low-eq0.ensures.value,
+                  v.entry-else-low-eq0.ensures.value, v.deref-a-else-low-eq0-2.ensures.value, sa)
+            ]
+        ]
+      | inr (inr (inr way)) ↦
+        elim way.in_default.is [
+          | inl c ↦ grind (c.is, way.value-is)
+          | inr (inl c) ↦ grind (c.is, way.value-is)
+          | inr (inr (inl c)) ↦ grind (c.is, way.value-is)
+          | inr (inr (inr c)) ↦ grind (c.is, way.value-is)
+        ]
+    ]

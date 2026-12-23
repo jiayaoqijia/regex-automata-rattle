@@ -1,0 +1,59 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget, inl, inr, ◌≡◌
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use None, Option, Some, ◌↔◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.example.crate.needs use has_code-returns-goal
+from Rattle.regex_automata.specs use Matches, checked
+from Rattle.regex_automata.specs.Lemmas.Classes use pair_back, pair_span
+from Rattle.regex_automata.types use Cat, Class, Node
+from native.List use get_or, length
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto)
+
+abbrev code : Node
+code = Cat (Class [ 69, 69 ]) (Class [ 48, 57 ])
+
+abbrev Has : List ℕ → Type 0
+Has line = (i : ℕ) × (i + 1 < length line) × (get_or line i 0 ≡ 69)
+    × (48 ≤ get_or line (i + 1) 0) × (get_or line (i + 1) 0 ≤ 57)
+
+-- Some span of the line matches `E[0-9]` exactly if `E` and a digit stand next to each other in it.
+pub code_matches : (line : List ℕ) → ((s e : ℕ) × (s ≤ length line) × Matches code line s e) → Has line
+code_matches line m =
+    let p = pair_span 69 69 48 57 line m.0 m.1 m.3 in
+    let next : m.0 + 1 ≡ suc m.0 = omega in
+    let lo : 48 ≤ get_or line (m.0 + 1) 0 = subst (λ k. 48 ≤ get_or line k 0) (sym next) p.3 in
+    let hi : get_or line (m.0 + 1) 0 ≤ 57 = subst (λ k. get_or line k 0 ≤ 57) (sym next) p.4 in
+    (m.0, omega p.0, omega (p.1, p.2), lo, hi)
+
+pub code_found : (line : List ℕ) → Has line → (s e : ℕ) × (s ≤ length line) × Matches code line s e
+code_found line h =
+    let next : h.0 + 1 ≡ suc h.0 = omega in
+    let lo : 48 ≤ get_or line (suc h.0) 0 = subst (λ k. 48 ≤ get_or line k 0) next h.3 in
+    let hi : get_or line (suc h.0) 0 ≤ 57 = subst (λ k. get_or line k 0 ≤ 57) next h.4 in
+    (h.0, suc (suc h.0), omega h.1, pair_back 69 69 48 57 line h.0 (omega h.1) (omega h.2) (omega h.2) lo hi)
+
+pub has_code-returns {𝓁} : has_code-returns-goal {𝓁}
+has_code-returns known =
+    let pe = known.code_pattern-pattern.ensures.value in
+    let line = known.args.line.now in
+    elim known.match-is_match_chars.branch [
+      | inl way ↦
+        let b = way.in-Some.field-0 in
+        let ex = known.is_match_chars.ensures.exactly b way.in-Some.is in
+        let ex2 : (b ≡ true) ↔ ((s e : ℕ) × (s ≤ length line) × Matches code line s e) =
+          subst (λ n. (b ≡ true) ↔ ((s e : ℕ) × (s ≤ length line) × Matches n line s e)) pe ex in
+        rw (way.value-is) (λ t. code_matches line (ex2.0 t), λ h. ex2.1 (code_found line h))
+      | inr way ↦
+        let none = known.is_match_chars.ensures.refused.0 way.in-None.is in
+        let c : checked code ≡ None = subst (λ n. checked n ≡ None) pe none in
+        absurd (omega (ap {B = ℕ} (λ o. elim o [ None ↦ 0 | Some _ ↦ 1 ]) c))
+    ]

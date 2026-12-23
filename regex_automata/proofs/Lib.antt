@@ -1,0 +1,29 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Examples
+pub mod Sizes
+pub mod Entry
+pub mod Ranges
+pub mod Holds
+pub mod Lists
+pub mod Add
+pub mod Walks
+pub mod Pike
+pub mod PikeGoals
+pub mod Ends
+pub mod FindGoals
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.regex_automata.crate.proofs.Sizes use
+    chain_entry_code, checked_alt_a, checked_alt_b, checked_cat_a, checked_cat_b, checked_group, checked_le,
+    checked_part, checked_repeat, copies_entry_code, copies_step, chain_step, entry_pass, step_room,
+    in_ranges_drop, in_ranges_end
+from std.List use append-nil, append_assoc
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc, chain_entry_code, checked_alt_a, checked_alt_b,
+    checked_cat_a, checked_cat_b, checked_group, checked_le, checked_part, checked_repeat, copies_entry_code, copies_step, chain_step, entry_pass, step_room,
+    in_ranges_drop, in_ranges_end)

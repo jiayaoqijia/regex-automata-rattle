@@ -1,0 +1,7 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The theorems that other projects may use: `Rattle.regex_automata.specs.Lemmas.NAME`.
+
+pub mod Classes
+pub mod Graph

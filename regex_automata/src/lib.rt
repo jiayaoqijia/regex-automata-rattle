@@ -1,0 +1,593 @@
+// Copyright 2026 The regex-automata-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Regular expressions as Rust's regex crate finds them, by a PikeVM over the crate's Thompson graph, with proofs.
+
+#![targets("x86_64-linux")]
+#![never_panics]
+
+mod tables;
+pub mod parse;
+pub mod search;
+
+pub use search::{Captures, Error, Match, Regex};
+
+ghost { from std.Bool use cond };
+ghost { from native.Bool use eqb };
+ghost { from native.List use get_or };
+ghost { from Rattle.regex_automata.types use Match };
+
+/// The most points a program may have, besides the group of the whole and the end.
+pub const LIMIT: usize = 500000;
+
+/// A pattern, as the parser gives it. A class is kept flat: the first and the last character of each range.
+#[derive(Drop)]
+pub enum Node {
+    Empty,
+    Class(Vec<u32>),
+    Look(u8),
+    Cat(Box<Node>, Box<Node>),
+    Alt(Box<Node>, Box<Node>),
+    /// At least, at most if any, greedy, and what repeats.
+    Repeat(u32, Option<u32>, bool, Box<Node>),
+    Group(u32, Box<Node>),
+}
+
+/// A point of the program.
+#[derive(Clone, Drop)]
+pub enum Inst {
+    /// A character in the ranges, then the next point.
+    Char(Vec<u32>, usize),
+    /// An assertion at the position, then the next point.
+    Check(u8, usize),
+    /// The first way, else the second.
+    Split(usize, usize),
+    /// The position into a slot, then the next point.
+    Save(usize, usize),
+    /// The end of a match.
+    Match,
+}
+
+fn capped(v: usize) -> Option<usize>
+    ensures { result ≡ specs.capped v }
+{
+    if v <= LIMIT { Some(v) } else { None }
+}
+
+/// A choice, with the preferred way first.
+fn split(greedy: bool, take: usize, skip: usize) -> Inst
+    ensures { result ≡ specs.split greedy take skip }
+{
+    if greedy { Inst::Split(take, skip) } else { Inst::Split(skip, take) }
+}
+
+impl Node {
+    fn reads_code(&self) -> u8
+        ensures { result ≡ specs.min_code (specs.min_len self.now) }
+    {
+        match self {
+            Node::Empty => 1,
+            Node::Class(ranges) => if ranges.is_empty() { 0 } else { 2 },
+            Node::Look(_) => 1,
+            Node::Cat(a, b) => {
+                let x = a.reads_code();
+                let y = b.reads_code();
+                if x == 0 || y == 0 { 0 } else if x == 2 || y == 2 { 2 } else { 1 }
+            }
+            Node::Alt(a, b) => {
+                let x = a.reads_code();
+                let y = b.reads_code();
+                if x == 0 || y == 0 { 0 } else if x == 1 || y == 1 { 1 } else { 2 }
+            }
+            Node::Group(_, a) => a.reads_code(),
+            Node::Repeat(low, _, _, a) => {
+                let x = a.reads_code();
+                if x == 0 { 0 } else if *low == 0 || x == 1 { 1 } else { 2 }
+            }
+        }
+    }
+
+    fn reads(&self) -> bool
+        ensures { result ≡ specs.reads self.now }
+    {
+        self.reads_code() == 2
+    }
+
+    fn passes(&self) -> bool
+        ensures { result ≡ specs.passes self.now }
+    {
+        match self {
+            Node::Empty => true,
+            Node::Cat(a, b) => a.passes() && b.passes(),
+            Node::Repeat(low, high, _, a) => match high {
+                Some(top) => (*low == 0 || a.passes()) && *top <= *low,
+                None => false,
+            },
+            _ => false,
+        }
+    }
+
+    fn checked(&self) -> Option<usize>
+        ensures { result ≡ specs.checked self.now }
+    {
+        match self {
+            Node::Empty => Some(0),
+            Node::Class(_) => Some(1),
+            Node::Look(_) => Some(1),
+            Node::Cat(a, b) => match a.checked() {
+                None => None,
+                Some(x) => match b.checked() {
+                    None => None,
+                    Some(y) => capped(x + y),
+                },
+            },
+            Node::Alt(a, b) => match a.checked() {
+                None => None,
+                Some(x) => match b.checked() {
+                    None => None,
+                    Some(y) => capped(x + y + 1),
+                },
+            },
+            Node::Group(_, a) => match a.checked() {
+                None => None,
+                Some(x) => capped(x + 2),
+            },
+            Node::Repeat(low, high, _, a) => match a.checked() {
+                None => None,
+                Some(x) => {
+                    let low = *low as usize;
+                    let total = match high {
+                        Some(top) => {
+                            let top = *top as usize;
+                            let d = if top > low { top - low } else { 0 };
+                            low * x + d * (x + 1)
+                        }
+                        None => if low == 0 {
+                            if a.reads() { x + 1 } else { x + 2 }
+                        } else {
+                            low * x + 1
+                        },
+                    };
+                    capped(total)
+                }
+            },
+        }
+    }
+
+    fn size_of(&self) -> usize
+        requires { specs.checked self.now ≡ Some (specs.size self.now) }
+        ensures { result ≡ specs.size self.now }
+    {
+        match self.checked() {
+            Some(x) => x,
+            None => 0,
+        }
+    }
+
+    /// Where the node is entered if it starts at `base` and goes on to `next`.
+    fn entry(&self, base: usize, next: usize) -> usize
+        requires sized { specs.checked self.now ≡ Some (specs.size self.now) }
+        requires room { base + specs.size self.now ≤ specs.limit + 1 }
+        ensures { result ≡ specs.entry self.now base next }
+    {
+        match self {
+            Node::Empty => next,
+            Node::Cat(a, b) => if a.passes() {
+                b.entry(base + a.size_of(), next)
+            } else {
+                a.entry(base, 0)
+            },
+            Node::Repeat(low, high, _, a) => {
+                let sa = a.size_of();
+                let low = *low as usize;
+                match high {
+                    Some(top) => {
+                        let top = *top as usize;
+                        let d = if top > low { top - low } else { 0 };
+                        let ce = if d == 0 { next } else { base + low * sa };
+                        a.copies_entry(low, base, ce)
+                    }
+                    None => if low == 0 {
+                        base
+                    } else {
+                        a.copies_entry(low - 1, base, a.entry(base + (low - 1) * sa, base + low * sa))
+                    },
+                }
+            }
+            _ => base,
+        }
+    }
+
+    /// Where `k` copies of the node from `base` on are entered.
+    fn copies_entry(&self, k: usize, base: usize, next: usize) -> usize
+        requires sized { specs.checked self.now ≡ Some (specs.size self.now) }
+        requires room { base + k * specs.size self.now ≤ specs.limit + 1 }
+        ensures { result ≡ specs.copies_entry k (specs.entry self.now) (specs.size self.now) base next }
+    {
+        if k == 0 || self.passes() { next } else { self.entry(base, 0) }
+    }
+
+    /// Writes the points of the node from `base` on, going on to `next`.
+    fn emit(&self, base: usize, next: usize, out: &mut Vec<Inst>)
+        requires sized { specs.checked self.now ≡ Some (specs.size self.now) }
+        requires room { base + specs.size self.now ≤ specs.limit + 1 }
+        ensures { out.new ≡ out.old ++ specs.points self.now base next }
+    {
+        match self {
+            Node::Empty => {}
+            Node::Class(ranges) => out.push(Inst::Char(ranges.clone(), next)),
+            Node::Look(kind) => out.push(Inst::Check(*kind, next)),
+            Node::Cat(a, b) => {
+                let sa = a.size_of();
+                let nb = b.entry(base + sa, next);
+                a.emit(base, nb, out);
+                b.emit(base + sa, next, out);
+            }
+            Node::Alt(a, b) => {
+                let sa = a.size_of();
+                out.push(Inst::Split(a.entry(base + 1, next), b.entry(base + 1 + sa, next)));
+                a.emit(base + 1, next, out);
+                b.emit(base + 1 + sa, next, out);
+            }
+            Node::Group(g, a) => {
+                let sa = a.size_of();
+                let close = base + 1 + sa;
+                let slot = 2 * (*g as usize);
+                out.push(Inst::Save(slot, a.entry(base + 1, close)));
+                a.emit(base + 1, close, out);
+                out.push(Inst::Save(slot + 1, next));
+            }
+            Node::Repeat(low, high, greedy, a) => {
+                let sa = a.size_of();
+                let low = *low as usize;
+                match high {
+                    Some(top) => {
+                        let top = *top as usize;
+                        let d = if top > low { top - low } else { 0 };
+                        let bc = base + low * sa;
+                        let ce = if d == 0 { next } else { bc };
+                        a.emit_copies(low, base, ce, out);
+                        a.emit_chain(d, *greedy, bc, next, out);
+                    }
+                    None => if low == 0 {
+                        a.emit_star(*greedy, base, next, out);
+                    } else {
+                        let bp = base + (low - 1) * sa;
+                        let ce = a.entry(bp, base + low * sa);
+                        a.emit_copies(low - 1, base, ce, out);
+                        a.emit_plus(*greedy, bp, next, out);
+                    },
+                }
+            }
+        }
+    }
+
+    fn emit_copies(&self, k: usize, base: usize, next: usize, out: &mut Vec<Inst>)
+        requires sized { specs.checked self.now ≡ Some (specs.size self.now) }
+        requires room { base + k * specs.size self.now ≤ specs.limit + 1 }
+        ensures {
+            out.new ≡ out.old ++ specs.copies k (specs.points self.now) (specs.entry self.now) (specs.size self.now) base next
+        }
+    {
+        let sa = self.size_of();
+        let mut j = 0;
+        let mut b = base;
+        while j < k {
+            let ce = self.copies_entry(k - j - 1, b + sa, next);
+            self.emit(b, ce, out);
+            b += sa;
+            j += 1;
+        }
+    }
+
+    fn emit_chain(&self, d: usize, greedy: bool, base: usize, next: usize, out: &mut Vec<Inst>)
+        requires sized { specs.checked self.now ≡ Some (specs.size self.now) }
+        requires room { base + d * (specs.size self.now + 1) ≤ specs.limit + 1 }
+        ensures {
+            out.new ≡ out.old ++ specs.chain d (specs.points self.now) (specs.entry self.now) (specs.size self.now) greedy base next
+        }
+    {
+        let sa = self.size_of();
+        let mut j = 0;
+        let mut b = base;
+        while j < d {
+            let ce = if j + 1 == d { next } else { b + 1 + sa };
+            out.push(split(greedy, self.entry(b + 1, ce), next));
+            self.emit(b + 1, ce, out);
+            b += sa + 1;
+            j += 1;
+        }
+    }
+
+    fn emit_plus(&self, greedy: bool, base: usize, next: usize, out: &mut Vec<Inst>)
+        requires sized { specs.checked self.now ≡ Some (specs.size self.now) }
+        requires room { base + specs.size self.now + 1 ≤ specs.limit + 1 }
+        ensures {
+            out.new ≡ out.old ++ specs.plus (specs.points self.now) (specs.entry self.now) (specs.size self.now) greedy base next
+        }
+    {
+        let sa = self.size_of();
+        self.emit(base, base + sa, out);
+        out.push(split(greedy, self.entry(base, base + sa), next));
+    }
+
+    fn emit_star(&self, greedy: bool, base: usize, next: usize, out: &mut Vec<Inst>)
+        requires sized { specs.checked self.now ≡ Some (specs.size self.now) }
+        requires room { base + cond (specs.reads self.now) (specs.size self.now + 1) (specs.size self.now + 2) ≤ specs.limit + 1 }
+        ensures {
+            out.new ≡ out.old
+              ++ specs.star (specs.reads self.now) (specs.points self.now) (specs.entry self.now) (specs.size self.now)
+                greedy base next
+        }
+    {
+        if self.reads() {
+            out.push(split(greedy, self.entry(base + 1, base), next));
+            self.emit(base + 1, base, out);
+        } else {
+            let sa = self.size_of();
+            let close = base + 1 + sa;
+            let x = self.entry(base + 1, close);
+            out.push(split(greedy, x, next));
+            self.emit(base + 1, close, out);
+            out.push(split(greedy, x, next));
+        }
+    }
+}
+
+/// The program of a pattern, if it has at most `LIMIT` points.
+pub fn compile(pattern: &Node) -> Option<Vec<Inst>>
+    ensures { result ≡ elim (specs.checked pattern.now) [ None ↦ None | Some _ ↦ Some (specs.program pattern.now) ] }
+{
+    match pattern.checked() {
+        None => None,
+        Some(x) => {
+            let mut out = Vec::new();
+            out.push(Inst::Save(0, pattern.entry(1, x + 1)));
+            pattern.emit(1, x + 1, &mut out);
+            out.push(Inst::Save(1, x + 2));
+            out.push(Inst::Match);
+            Some(out)
+        }
+    }
+}
+
+// ---- Assertions
+
+/// Whether `c` lies in one of the ranges, given flat as the first and the last character of each.
+fn in_ranges(ranges: &[u32], c: u32) -> bool
+    ensures { result ≡ specs.in_ranges ranges.now c }
+{
+    let mut k = 0;
+    while k + 1 < ranges.len() {
+        let lo = ranges[k];
+        let hi = ranges[k + 1];
+        if lo <= c {
+            if c <= hi {
+                return true;
+            }
+        }
+        k += 2;
+    }
+    false
+}
+
+fn is_ascii_word(c: u32) -> bool
+    ensures { result ≡ specs.is_ascii_word c }
+{
+    (0x30 <= c && c <= 0x39) || (0x41 <= c && c <= 0x5A) || c == 0x5F || (0x61 <= c && c <= 0x7A)
+}
+
+fn is_word(c: u32) -> bool
+    ensures { result ≡ specs.is_word c }
+{
+    in_ranges(&tables::WORD, c)
+}
+
+/// Whether the character, if there is one, has the property.
+fn is_lf(c: Option<u32>) -> bool
+    ensures { result ≡ specs.is c (λ x. eqb x 10) }
+{
+    match c { Some(x) => x == 10, None => false }
+}
+
+fn is_cr(c: Option<u32>) -> bool
+    ensures { result ≡ specs.is c (λ x. eqb x 13) }
+{
+    match c { Some(x) => x == 13, None => false }
+}
+
+fn is_ascii_word_at(c: Option<u32>) -> bool
+    ensures { result ≡ specs.is c specs.is_ascii_word }
+{
+    match c { Some(x) => is_ascii_word(x), None => false }
+}
+
+fn is_word_at(c: Option<u32>) -> bool
+    ensures { result ≡ specs.is c specs.is_word }
+{
+    match c { Some(x) => is_word(x), None => false }
+}
+
+/// Whether assertion `kind` holds at position `at` of `text`.
+fn holds(kind: u8, text: &[u32], at: usize) -> bool
+    requires { at ≤ length text.now }
+    ensures { result ≡ specs.holds kind text.now at }
+{
+    let b = if at > 0 { Some(text[at - 1]) } else { None };
+    let a = if at < text.len() { Some(text[at]) } else { None };
+    let start = at == 0;
+    let end = at == text.len();
+    let wa = is_ascii_word_at(b);
+    let wa2 = is_ascii_word_at(a);
+    let wu = is_word_at(b);
+    let wu2 = is_word_at(a);
+    let lf_b = is_lf(b);
+    let lf_a = is_lf(a);
+    let cr_b = is_cr(b);
+    let cr_a = is_cr(a);
+    let table = [
+        start, end, start | lf_b, end | lf_a,
+        start | lf_b | (cr_b & !lf_a),
+        end | cr_a | (lf_a & !cr_b),
+        wa != wa2, wa == wa2, wu != wu2, wu == wu2,
+        !wa & wa2, wa & !wa2, !wu & wu2, wu & !wu2, !wa, !wa2, !wu, !wu2,
+    ];
+    let k = kind as usize;
+    if k < 18 { table[k] } else { false }
+}
+
+// ---- The PikeVM
+
+/// Adds the thread at point `pc`, which began at `start`, and every point that follows it at `at` without reading,
+/// depth first in order of preference, to the list of position `at`. A point that the list has already is skipped:
+/// it came there from a thread of earlier preference.
+fn add(
+    prog: &[Inst], text: &[u32], at: usize, pc: usize, start: usize,
+    marks: &mut Vec<usize>, pcs: &mut Vec<usize>, starts: &mut Vec<usize>, stack: &mut Vec<usize>, steps: &mut usize,
+)
+    requires room { at ≤ length text.now }
+    requires empty { stack.old ≡ [] }
+    requires list { specs.ListOk prog.now text.now at marks.old pcs.old starts.old × specs.AtMost starts.old start }
+    requires way { (w : List Bool) × specs.Walk prog.now text.now 0 start w pc at }
+    ensures list {
+        (stack.new ≡ []) × specs.ListOk prog.now text.now at marks.new pcs.new starts.new × specs.AtMost starts.new start
+    }
+    ensures kept { specs.Extends pcs.old pcs.new × specs.Extends starts.old starts.new }
+    ensures added { pc < length prog.now → specs.Has pcs.new starts.new pc start }
+    ensures counted { steps.new + specs.cost marks.new at ≤ steps.old + specs.cost marks.old at }
+{
+    stack.push(pc);
+    while let Some(p) = stack.pop() {
+        if p >= prog.len() {
+            continue;
+        }
+        if marks[p] == at + 1 {
+            continue;
+        }
+        marks[p] = at + 1;
+        pcs.push(p);
+        starts.push(start);
+        *steps = steps.saturating_add(1);
+        match &prog[p] {
+            Inst::Split(a, b) => {
+                stack.push(*b);
+                stack.push(*a);
+            }
+            Inst::Check(kind, next) => if holds(*kind, text, at) {
+                stack.push(*next);
+            },
+            Inst::Save(_, next) => stack.push(*next),
+            _ => {}
+        }
+    }
+}
+
+/// The leftmost-first match of the program in `text`, as positions of characters, and how many threads the search
+/// added to its lists.
+pub fn pike(prog: &[Inst], text: &[u32]) -> (Option<(usize, usize)>, usize)
+    ensures reached {
+        (t e : ℕ) → result.0 ≡ Some (t, e)
+          → (p : ℕ) × (p < length prog.now) × (get_or prog.now p Match ≡ Match)
+            × (w : List Bool) × specs.Walk prog.now text.now 0 t w p e
+    }
+    ensures within { (t e : ℕ) → result.0 ≡ Some (t, e) → (t ≤ e) × (e ≤ length text.now) }
+    ensures first {
+        (t e : ℕ) → result.0 ≡ Some (t, e) → (s e2 p : ℕ) → s < t → p < length prog.now → get_or prog.now p Match ≡ Match
+          → (w : List Bool) → specs.Walk prog.now text.now 0 s w p e2 → ⊥
+    }
+    ensures none {
+        result.0 ≡ None → (s e p : ℕ) → s < length text.now + 1 → p < length prog.now → get_or prog.now p Match ≡ Match
+          → (w : List Bool) → specs.Walk prog.now text.now 0 s w p e → ⊥
+    }
+    ensures steps { result.1 ≤ (length text.now + 1) * length prog.now }
+{
+    let n = prog.len();
+    let mut marks: Vec<usize> = vec![0; n];
+    let mut cur: Vec<usize> = Vec::new();
+    let mut cur_s: Vec<usize> = Vec::new();
+    let mut nxt: Vec<usize> = Vec::new();
+    let mut nxt_s: Vec<usize> = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut steps = 0;
+    let mut found: Option<(usize, usize)> = None;
+    let mut at = 0;
+    'scan: loop {
+        if found.is_none() {
+            add(prog, text, at, 0, at, &mut marks, &mut cur, &mut cur_s, &mut stack, &mut steps);
+        }
+        if cur.is_empty() {
+            if found.is_some() {
+                break 'scan;
+            }
+        }
+        let mut k = 0;
+        while k < cur.len() {
+            let p = cur[k];
+            match &prog[p] {
+                Inst::Match => {
+                    found = Some((cur_s[k], at));
+                    break;
+                }
+                Inst::Char(ranges, next) => if at < text.len() {
+                    if in_ranges(ranges, text[at]) {
+                        add(prog, text, at + 1, *next, cur_s[k], &mut marks, &mut nxt, &mut nxt_s, &mut stack, &mut steps);
+                    }
+                },
+                _ => {}
+            }
+            k += 1;
+        }
+        if at == text.len() {
+            break 'scan;
+        }
+        core::mem::swap(&mut cur, &mut nxt);
+        core::mem::swap(&mut cur_s, &mut nxt_s);
+        nxt.clear();
+        nxt_s.clear();
+        at += 1;
+    }
+    (found, steps)
+}
+
+// ---- Searching with a pattern
+
+/// The leftmost-first match of `pattern` in `text`, as positions of characters, and how many threads the search added;
+/// `None` if the pattern is too large to compile.
+pub fn find_chars(pattern: &Node, text: &[u32]) -> Option<(Option<(usize, usize)>, usize)>
+    ensures refused { (result ≡ None) ↔ (specs.checked pattern.now ≡ None) }
+    ensures found {
+        (t e steps : ℕ) → result ≡ Some (Some (t, e), steps)
+          → (t ≤ e) × (e ≤ length text.now) × specs.Matches pattern.now text.now t e
+    }
+    ensures first {
+        (t e steps : ℕ) → result ≡ Some (Some (t, e), steps) → (s e2 : ℕ) → s < t
+          → specs.Matches pattern.now text.now s e2 → ⊥
+    }
+    ensures none {
+        (steps : ℕ) → result ≡ Some (None, steps) → (s e : ℕ) → s ≤ length text.now
+          → specs.Matches pattern.now text.now s e → ⊥
+    }
+    ensures steps {
+        (f : Option (ℕ × ℕ)) (steps : ℕ) → result ≡ Some (f, steps)
+          → steps ≤ (length text.now + 1) * (specs.size pattern.now + 3)
+    }
+{
+    match compile(pattern) {
+        Some(prog) => Some(pike(&prog, text)),
+        None => None,
+    }
+}
+
+/// Whether some span of `text` matches `pattern`; `None` if the pattern is too large to compile.
+pub fn is_match_chars(pattern: &Node, text: &[u32]) -> Option<bool>
+    ensures refused { (result ≡ None) ↔ (specs.checked pattern.now ≡ None) }
+    ensures exactly {
+        (b : Bool) → result ≡ Some b
+          → (b ≡ true) ↔ ((s e : ℕ) × (s ≤ length text.now) × specs.Matches pattern.now text.now s e)
+    }
+{
+    match find_chars(pattern, text) {
+        Some((found, _)) => Some(found.is_some()),
+        None => None,
+    }
+}

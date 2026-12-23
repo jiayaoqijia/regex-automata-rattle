@@ -1,0 +1,37 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget, inl, inr, ◌≡◌
+mod Ranges ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌
+from native.List use drop
+from std.Path use ap
+from Rattle.regex_automata.crate.needs use in_ranges-loop-k-preserved-goal, in_ranges-returns-then-c-hi-goal
+from Rattle.regex_automata.crate.proofs.Sizes use elem_get, in_ranges_drop
+
+pub in_ranges-returns-then-c-hi {𝓁} : in_ranges-returns-then-c-hi-goal {𝓁}
+in_ranges-returns-then-c-hi known =
+    let r = known.args.ranges.now in
+    let k = known.loop-k.k in
+    grind (known.loop-k.invariant, known.len.ensures.value, known.loop-k-test.is, known.if-lo-c.is, known.if-c-hi.is,
+      elem_get r k known.element-ranges.value known.element-ranges.is,
+      elem_get r (k + 1) known.element-ranges-2.value known.element-ranges-2.is,
+      in_ranges_drop r k known.args.c (grind (known.len.ensures.value, known.loop-k-test.is)))
+
+pub in_ranges-loop-k-preserved {𝓁} : in_ranges-loop-k-preserved-goal {𝓁}
+in_ranges-loop-k-preserved known =
+    let r = known.args.ranges.now in
+    let k = known.loop-k.k in
+    let step = in_ranges_drop r k known.args.c (grind (known.len.ensures.value, known.loop-k-test.is)) in
+    let lo = elem_get r k known.element-ranges.value known.element-ranges.is in
+    let hi = elem_get r (k + 1) known.element-ranges-2.value known.element-ranges-2.is in
+    let two : known.k.result ≡ suc (suc k) = omega (known.k.is) in
+    let moved = ap (λ t. drop t r) two in
+    elim known.if-lo-c.branch [
+      | inl way ↦
+        grind (known.loop-k.invariant, known.len.ensures.value, known.loop-k-test.is, known.k.is, way.if-lo-c.is,
+          way.if-c-hi.is, lo, hi, step, moved)
+      | inr way ↦
+        grind (known.loop-k.invariant, known.len.ensures.value, known.loop-k-test.is, known.k.is, way.if-lo-c.is, lo, hi, step, moved)
+    ]

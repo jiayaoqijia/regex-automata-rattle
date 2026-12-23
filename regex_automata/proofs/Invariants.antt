@@ -1,0 +1,56 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.regex_automata.crate.given use impl-Node-emit_chain-given, impl-Node-emit_copies-given, in_ranges-given, add-given, pike-given
+from Rattle.regex_automata.specs use AddInv, LoopK, ScanInv, in_ranges as within, chain, copies, entry, limit, points, size
+from std.List use ◌++◌
+from native.List use drop, length
+from std.Path use ◌≡◌
+
+abbrev pub impl-Node-emit_copies {𝓁} : impl-Node-emit_copies-given {𝓁, _}
+impl-Node-emit_copies = record {
+  loop-j = λ now.
+    (now.j ≤ now.args.k) × (now.sa ≡ size now.args.self.now)
+      × (now.b + (now.args.k - now.j) * now.sa ≤ limit + 1)
+      × (now.out.old ++ copies (now.args.k - now.j) (points now.args.self.now) (entry now.args.self.now) now.sa now.b now.args.next
+        ≡ now.args.out.old
+          ++ copies now.args.k (points now.args.self.now) (entry now.args.self.now) now.sa now.args.base now.args.next);
+}
+
+abbrev pub impl-Node-emit_chain {𝓁} : impl-Node-emit_chain-given {𝓁, _}
+impl-Node-emit_chain = record {
+  loop-j = λ now.
+    (now.j ≤ now.args.d) × (now.sa ≡ size now.args.self.now)
+      × (now.b + (now.args.d - now.j) * (now.sa + 1) ≤ limit + 1)
+      × (now.out.old
+          ++ chain (now.args.d - now.j) (points now.args.self.now) (entry now.args.self.now) now.sa now.args.greedy now.b
+            now.args.next
+        ≡ now.args.out.old
+          ++ chain now.args.d (points now.args.self.now) (entry now.args.self.now) now.sa now.args.greedy now.args.base
+            now.args.next);
+}
+
+abbrev pub in_ranges {𝓁} : in_ranges-given {𝓁, _}
+in_ranges = record {
+  loop-k = λ now. (now.k ≤ length now.args.ranges.now)
+    × (within (drop now.k now.args.ranges.now) now.args.c ≡ within now.args.ranges.now now.args.c);
+}
+
+abbrev pub add {𝓁} : add-given {𝓁, _}
+add = record {
+  loop-stack = λ now. AddInv now.args.prog.now now.args.text.now now.args.at now.args.pc now.args.start
+    now.args.marks.old now.args.pcs.old now.args.starts.old now.args.steps.old
+    now.marks.old now.pcs.old now.starts.old now.stack.old now.steps.old;
+}
+
+abbrev pub pike {𝓁} : pike-given {𝓁, _}
+pike = record {
+  scan = λ now. ScanInv now.args.prog.now now.args.text.now now.at now.marks now.cur now.cur_s now.nxt now.nxt_s now.stack
+    now.found now.steps;
+  loop-k = λ now. LoopK now.args.prog.now now.args.text.now now.at now.k now.marks now.cur now.cur_s now.nxt now.nxt_s
+    now.stack now.found now.steps;
+}

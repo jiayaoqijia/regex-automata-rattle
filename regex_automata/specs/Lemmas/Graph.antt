@@ -1,0 +1,660 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The graph of a pattern matches what the pattern matches: a walk from the start of `program n` to its end reads
+-- exactly the spans that `Matches n` gives.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use None, Option, Some, ⊤
+from Rattle.regex_automata.specs use
+    Matches, Sub, Times, Via, Walk, Within, chain, chain_entry, copies, copies_entry, entry, plus, points, program,
+    reads, size, split, star
+from Rattle.regex_automata.types use Alt, Cat, Char, Check, Class, Empty, Group, Inst, Look, Match, Node, Repeat, Save, Split
+from native.Bool use eqb
+from native.List use get_or, get_or-append, get_or-append_right, length, length-append
+from native.Nat use add-mul, mul-suc, suc-mul
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Points of a program
+
+pub sub_left : (prog : List Inst) (base : ℕ) (xs ys : List Inst) → Sub prog base (xs ++ ys) → Sub prog base xs
+sub_left prog base xs ys h k lt = h k (omega (length-append xs ys)) ∙ get_or-append xs ys Match k lt
+
+pub sub_right :
+    (prog : List Inst) (base : ℕ) (xs ys : List Inst) (b : ℕ) → b ≡ base + length xs → Sub prog base (xs ++ ys)
+      → Sub prog b ys
+sub_right prog base xs ys b e h k lt =
+    let pos : b + k ≡ base + (length xs + k) = omega in
+    let back : length xs + k - length xs ≡ k = omega in
+    ap (λ t. get_or prog t Match) pos
+      ∙ h (length xs + k) (omega (length-append xs ys))
+      ∙ get_or-append_right xs ys Match (length xs + k) omega
+      ∙ ap (λ t. get_or ys t Match) back
+
+pub sub_head : (prog : List Inst) (base : ℕ) (x : Inst) (xs : List Inst) (b : ℕ) → b ≡ base → Sub prog base (x ∷ xs)
+    → get_or prog b Match ≡ x
+sub_head prog base x xs b e h = ap (λ t. get_or prog t Match) (omega) ∙ h 0 omega
+
+pub sub_tail : (prog : List Inst) (base : ℕ) (x : Inst) (xs : List Inst) (b : ℕ) → b ≡ suc base → Sub prog base (x ∷ xs)
+    → Sub prog b xs
+sub_tail prog base x xs b e h k lt = ap (λ t. get_or prog t Match) (omega) ∙ h (suc k) omega
+
+-- ---- Steps of a walk
+
+pub via_map : (text : List ℕ) (x : Inst) (m : Bool) (i : ℕ) (r s : ℕ → ℕ → Type 0)
+    → ((q k : ℕ) → r q k → s q k) → Via text x m i r → Via text x m i s
+via_map text (Char ranges next) m i r s f h = (h.0, h.1, f next (suc i) h.2)
+via_map text (Check kind next) m i r s f h = (h.0, f next i h.1)
+via_map text (Split a b) m i r s f h = f (cond m a b) i h
+via_map text (Save g next) m i r s f h = f next i h
+via_map text Match m i r s f h = h
+
+pub walk_append : (prog : List Inst) (text : List ℕ) (pc i : ℕ) (w : List Bool) (p j : ℕ) (w' : List Bool) (q k : ℕ)
+    → Walk prog text pc i w p j → Walk prog text p j w' q k → Walk prog text pc i (w ++ w') q k
+walk_append prog text pc i [] p j w' q k h h' =
+    subst (λ t. Walk prog text t i w' q k) (sym h.0) (subst (λ t. Walk prog text p t w' q k) (sym h.1) h')
+walk_append prog text pc i (m ∷ w) p j w' q k h h' =
+    via_map text (get_or prog pc Match) m i (λ a b. Walk prog text a b w p j) (λ a b. Walk prog text a b (w ++ w') q k)
+      (λ a b g. walk_append prog text a b w p j w' q k g h') h
+
+-- A step from a point whose instruction is known.
+pub walk_at : (prog : List Inst) (text : List ℕ) (pc : ℕ) (x : Inst) (i : ℕ) (m : Bool) (w : List Bool) (q k : ℕ)
+    → get_or prog pc Match ≡ x → Walk prog text pc i (m ∷ w) q k → Via text x m i (λ a b. Walk prog text a b w q k)
+walk_at prog text pc x i m w q k e h = subst (λ y. Via text y m i (λ a b. Walk prog text a b w q k)) e h
+
+pub walk_mk : (prog : List Inst) (text : List ℕ) (pc : ℕ) (x : Inst) (i : ℕ) (m : Bool) (w : List Bool) (q k : ℕ)
+    → get_or prog pc Match ≡ x → Via text x m i (λ a b. Walk prog text a b w q k) → Walk prog text pc i (m ∷ w) q k
+walk_mk prog text pc x i m w q k e h = subst (λ y. Via text y m i (λ a b. Walk prog text a b w q k)) (sym e) h
+
+-- Through a choice, either way.
+pub walk_split : (prog : List Inst) (text : List ℕ) (pc : ℕ) (g : Bool) (x y i : ℕ) (m : Bool) (w : List Bool) (q k : ℕ)
+    → get_or prog pc Match ≡ split g x y → Walk prog text pc i (m ∷ w) q k
+    → Walk prog text x i w q k ⊎ Walk prog text y i w q k
+walk_split prog text pc g x y i m w q k e h = go g m (walk_at prog text pc (split g x y) i m w q k e h)
+  where
+    go : (g m : Bool) → Via text (split g x y) m i (λ a b. Walk prog text a b w q k)
+        → Walk prog text x i w q k ⊎ Walk prog text y i w q k
+    go true true h = inl h
+    go true false h = inr h
+    go false true h = inr h
+    go false false h = inl h
+
+pub split_take : (prog : List Inst) (text : List ℕ) (pc : ℕ) (g : Bool) (x y i : ℕ) (w : List Bool) (q k : ℕ)
+    → get_or prog pc Match ≡ split g x y → Walk prog text x i w q k → (m : Bool) × Walk prog text pc i (m ∷ w) q k
+split_take prog text pc g x y i w q k e h = (g, walk_mk prog text pc (split g x y) i g w q k e (go g h))
+  where
+    go : (g : Bool) → Walk prog text x i w q k → Via text (split g x y) g i (λ a b. Walk prog text a b w q k)
+    go true h = h
+    go false h = h
+
+pub split_skip : (prog : List Inst) (text : List ℕ) (pc : ℕ) (g : Bool) (x y i : ℕ) (w : List Bool) (q k : ℕ)
+    → get_or prog pc Match ≡ split g x y → Walk prog text y i w q k → (m : Bool) × Walk prog text pc i (m ∷ w) q k
+split_skip prog text pc g x y i w q k e h = (not g, walk_mk prog text pc (split g x y) i (not g) w q k e (go g h))
+  where
+    go : (g : Bool) → Walk prog text y i w q k → Via text (split g x y) (not g) i (λ a b. Walk prog text a b w q k)
+    go true h = h
+    go false h = h
+
+-- ---- What the induction says of a node, given by its points, entry and size
+
+abbrev pub Outside : (base s q : ℕ) → Type 0
+Outside base s q = (q < base) ⊎ (base + s ≤ q)
+
+-- A walk leaves the node's points at `next`, after the node matched from `i` to `j`, and goes on in no more steps.
+abbrev pub Exit : (prog : List Inst) (text : List ℕ) (r : ℕ → ℕ → Type 0) (next i : ℕ) (w : List Bool) (q k : ℕ) → Type 0
+Exit prog text r next i w q k =
+    (j : ℕ) × r i j × (w2 : List Bool) × (length w2 ≤ length w) × Walk prog text next j w2 q k
+
+abbrev pub SoundAt : (prog : List Inst) (text : List ℕ) (pa : ℕ → ℕ → List Inst) (ea : ℕ → ℕ → ℕ) (sa : ℕ)
+    (r : ℕ → ℕ → Type 0) → Type 0
+SoundAt prog text pa ea sa r =
+    (base next : ℕ) → Sub prog base (pa base next) → (i : ℕ) (w : List Bool) (q k : ℕ)
+      → Walk prog text (ea base next) i w q k → Outside base sa q → Exit prog text r next i w q k
+
+abbrev pub CompleteAt : (prog : List Inst) (text : List ℕ) (pa : ℕ → ℕ → List Inst) (ea : ℕ → ℕ → ℕ)
+    (r : ℕ → ℕ → Type 0) → Type 0
+CompleteAt prog text pa ea r =
+    (base next : ℕ) → Sub prog base (pa base next) → (i j : ℕ) → r i j
+      → (w : List Bool) × Walk prog text (ea base next) i w next j
+
+abbrev pub SizeAt : (pa : ℕ → ℕ → List Inst) (sa : ℕ) → Type 0
+SizeAt pa sa = (base next : ℕ) → length (pa base next) ≡ sa
+
+abbrev pub Upto : (r : ℕ → ℕ → Type 0) (k i j : ℕ) → Type 0
+Upto r k i j = (m : ℕ) × (m ≤ k) × Times r m i j
+
+abbrev pub Star : (r : ℕ → ℕ → Type 0) (i j : ℕ) → Type 0
+Star r i j = (m : ℕ) × Times r m i j
+
+abbrev pub Plus : (r : ℕ → ℕ → Type 0) (i j : ℕ) → Type 0
+Plus r i j = (m : ℕ) × Times r (suc m) i j
+
+pub inside : (base s q : ℕ) → base ≤ q → q < base + s → Outside base s q → ⊥
+inside base s q lo hi (inl h) = absurd omega
+inside base s q lo hi (inr h) = absurd omega
+
+pub out_sub : (base s b2 s2 q : ℕ) → base ≤ b2 → b2 + s2 ≤ base + s → Outside base s q → Outside b2 s2 q
+out_sub base s b2 s2 q lo hi (inl h) = inl omega
+out_sub base s b2 s2 q lo hi (inr h) = inr omega
+
+pub times_app : (r : ℕ → ℕ → Type 0) (k m c i j l : ℕ) → c ≡ k + m → Times r k i j → Times r m j l → Times r c i l
+times_app r zero m c i j l e t1 t2 =
+    let e' : c ≡ m = e ∙ omega in
+    subst (λ x. Times r x i l) (sym e') (subst (λ y. Times r m y l) (sym t1) t2)
+times_app r (suc k) m c i j l e t1 t2 =
+    let e' : c ≡ suc (k + m) = e ∙ omega in
+    subst (λ x. Times r x i l) (sym e') (t1.0, t1.1, times_app r k m (k + m) t1.0 j l refl t1.2 t2)
+
+pub times_split : (r : ℕ → ℕ → Type 0) (k m c i l : ℕ) → c ≡ k + m → Times r c i l
+    → (j : ℕ) × Times r k i j × Times r m j l
+times_split r zero m c i l e t =
+    let e' : c ≡ m = e ∙ omega in
+    (i, refl, subst (λ x. Times r x i l) e' t)
+times_split r (suc k) m c i l e t =
+    let e' : c ≡ suc (k + m) = e ∙ omega in
+    let t' : Times r (suc (k + m)) i l = subst (λ x. Times r x i l) e' t in
+    let rest = times_split r k m (k + m) t'.0 l refl t'.2 in
+    (rest.0, (t'.0, t'.1, rest.1), rest.2)
+
+-- ---- Sizes
+
+pub eqb_suc : (l : ℕ) → eqb (suc l) 0 ≡ false
+eqb_suc l = grind
+
+pub length_copies : (pa : ℕ → ℕ → List Inst) (ea : ℕ → ℕ → ℕ) (sa : ℕ) → SizeAt pa sa → (k base next : ℕ)
+    → length (copies k pa ea sa base next) ≡ k * sa
+length_copies pa ea sa hs zero base next = omega
+length_copies pa ea sa hs (suc k) base next =
+    let ce = copies_entry k ea sa (base + sa) next in
+    omega (length-append (pa base ce) (copies k pa ea sa (base + sa) next), hs base ce,
+      length_copies pa ea sa hs k (base + sa) next, suc-mul k sa)
+
+pub length_chain : (pa : ℕ → ℕ → List Inst) (ea : ℕ → ℕ → ℕ) (sa : ℕ) (g : Bool) → SizeAt pa sa → (k base next : ℕ)
+    → length (chain k pa ea sa g base next) ≡ k * suc sa
+length_chain pa ea sa g hs zero base next = omega
+length_chain pa ea sa g hs (suc k) base next =
+    let ce = chain_entry k (suc (base + sa)) next in
+    omega (length-append (pa (suc base) ce) (chain k pa ea sa g (suc (base + sa)) next), hs (suc base) ce,
+      length_chain pa ea sa g hs k (suc (base + sa)) next, suc-mul k (suc sa))
+
+pub length_plus : (pa : ℕ → ℕ → List Inst) (ea : ℕ → ℕ → ℕ) (sa : ℕ) (g : Bool) → SizeAt pa sa → (base next : ℕ)
+    → length (plus pa ea sa g base next) ≡ suc sa
+length_plus pa ea sa g hs base next =
+    omega (length-append (pa base (base + sa)) [ split g (ea base (base + sa)) next ], hs base (base + sa))
+
+pub length_star : (ra : Bool) (pa : ℕ → ℕ → List Inst) (ea : ℕ → ℕ → ℕ) (sa : ℕ) (g : Bool) → SizeAt pa sa
+    → (base next : ℕ) → length (star ra pa ea sa g base next) ≡ cond ra (suc sa) (suc (suc sa))
+length_star true pa ea sa g hs base next = omega (hs (suc base) base)
+length_star false pa ea sa g hs base next =
+    let l = suc (base + sa) in
+    omega (length-append (pa (suc base) l) [ split g (ea (suc base) l) next ], hs (suc base) l)
+
+pub length_points : (n : Node) (base next : ℕ) → length (points n base next) ≡ size n
+length_points Empty base next = refl
+length_points (Class rs) base next = refl
+length_points (Look kind) base next = refl
+length_points (Cat a b) base next =
+    let nb = entry b (base + size a) next in
+    omega (length-append (points a base nb) (points b (base + size a) next), length_points a base nb,
+      length_points b (base + size a) next)
+length_points (Alt a b) base next =
+    omega (length-append (points a (suc base) next) (points b (suc (base + size a)) next),
+      length_points a (suc base) next, length_points b (suc (base + size a)) next)
+length_points (Group g a) base next =
+    let l = suc (base + size a) in
+    omega (length-append (points a (suc base) l) [ Save (suc (2 * g)) next ], length_points a (suc base) l)
+length_points (Repeat low (Some top) g a) base next =
+    let sa = size a in
+    let bc = base + low * sa in
+    let ce = chain_entry (top - low) bc next in
+    omega (length-append (copies low (points a) (entry a) sa base ce) (chain (top - low) (points a) (entry a) sa g bc next),
+      length_copies (points a) (entry a) sa (length_points a) low base ce,
+      length_chain (points a) (entry a) sa g (length_points a) (top - low) bc next)
+length_points (Repeat zero None g a) base next = length_star (reads a) (points a) (entry a) (size a) g (length_points a) base next
+length_points (Repeat (suc l) None g a) base next =
+    let sa = size a in
+    let bp = base + (suc l - 1) * sa in
+    let ce = entry a bp (base + suc l * sa) in
+    let one : suc l - 1 ≡ l = omega in
+    rw (eqb_suc l) (omega (length-append (copies (suc l - 1) (points a) (entry a) sa base ce) (plus (points a) (entry a) sa g bp next),
+      length_copies (points a) (entry a) sa (length_points a) (suc l - 1) base ce,
+      length_plus (points a) (entry a) sa g (length_points a) bp next,
+      ap (λ t. t * sa) one, suc-mul l sa))
+
+-- ---- Soundness: a walk that leaves a node's points has matched the node
+
+pub sound_copies : (prog : List Inst) (text : List ℕ) (pa : ℕ → ℕ → List Inst) (ea : ℕ → ℕ → ℕ) (sa : ℕ)
+    (r : ℕ → ℕ → Type 0) → SizeAt pa sa → SoundAt prog text pa ea sa r
+    → (k : ℕ) → SoundAt prog text (copies k pa ea sa) (copies_entry k ea sa) (k * sa) (Times r k)
+sound_copies prog text pa ea sa r hs ia zero base next h i w q z walk out = (i, refl, w, omega, walk)
+sound_copies prog text pa ea sa r hs ia (suc k) base next h i w q z walk out =
+    let ce = copies_entry k ea sa (base + sa) next in
+    let rest = copies k pa ea sa (base + sa) next in
+    let ha = sub_left prog base (pa base ce) rest h in
+    let hc = sub_right prog base (pa base ce) rest (base + sa) (omega (hs base ce)) h in
+    let e1 = ia base ce ha i w q z walk (out_sub base (suc k * sa) base sa q omega (omega (suc-mul k sa)) out) in
+    let e2 = sound_copies prog text pa ea sa r hs ia k (base + sa) next hc e1.0 e1.2 q z e1.4
+      (out_sub base (suc k * sa) (base + sa) (k * sa) q omega (omega (suc-mul k sa)) out) in
+    (e2.0, (e1.0, e1.1, e2.1), e2.2, omega (e1.3, e2.3), e2.4)
+
+pub sound_chain : (prog : List Inst) (text : List ℕ) (pa : ℕ → ℕ → List Inst) (ea : ℕ → ℕ → ℕ) (sa : ℕ)
+    (r : ℕ → ℕ → Type 0) (g : Bool) → SizeAt pa sa → SoundAt prog text pa ea sa r
+    → (k : ℕ) → SoundAt prog text (chain k pa ea sa g) (chain_entry k) (k * suc sa) (Upto r k)
+sound_chain prog text pa ea sa r g hs ia zero base next h i w q z walk out = (i, (0, omega, refl), w, omega, walk)
+sound_chain prog text pa ea sa r g hs ia (suc k) base next h i [] q z walk out =
+    absurd (inside base (suc k * suc sa) q (omega (walk.0)) (omega (walk.0, suc-mul k (suc sa))) out)
+sound_chain prog text pa ea sa r g hs ia (suc k) base next h i (m ∷ w) q z walk out =
+    let ce = chain_entry k (suc (base + sa)) next in
+    let x = ea (suc base) ce in
+    let rest = chain k pa ea sa g (suc (base + sa)) next in
+    let hd = sub_head prog base (split g x next) (pa (suc base) ce ++ rest) base refl h in
+    let ht = sub_tail prog base (split g x next) (pa (suc base) ce ++ rest) (suc base) refl h in
+    let ha = sub_left prog (suc base) (pa (suc base) ce) rest ht in
+    let hc = sub_right prog (suc base) (pa (suc base) ce) rest (suc (base + sa)) (omega (hs (suc base) ce)) ht in
+    elim (walk_split prog text base g x next i m w q z hd walk) [
+      | inl wa ↦
+        let e1 = ia (suc base) ce ha i w q z wa
+          (out_sub base (suc k * suc sa) (suc base) sa q omega (omega (suc-mul k (suc sa))) out) in
+        let e2 = sound_chain prog text pa ea sa r g hs ia k (suc (base + sa)) next hc e1.0 e1.2 q z e1.4
+          (out_sub base (suc k * suc sa) (suc (base + sa)) (k * suc sa) q omega (omega (suc-mul k (suc sa))) out) in
+        (e2.0, (suc e2.1.0, omega (e2.1.1), (e1.0, e1.1, e2.1.2)), e2.2, omega (e1.3, e2.3), e2.4)
+      | inr wn ↦ (i, (0, omega, refl), w, omega, wn)
+    ]
+
+-- Round a loop: the choice at `l` goes into the node at `s`, which comes back to `l`, or on to `next`.
+pub loop_sound : (prog : List Inst) (text : List ℕ) (pa : ℕ → ℕ → List Inst) (ea : ℕ → ℕ → ℕ) (sa : ℕ)
+    (r : ℕ → ℕ → Type 0) (g : Bool) → SoundAt prog text pa ea sa r
+    → (l s next : ℕ) → get_or prog l Match ≡ split g (ea s l) next → Sub prog s (pa s l)
+    → (q : ℕ) → (q ≡ l → ⊥) → Outside s sa q
+    → (fuel i : ℕ) (w : List Bool) (z : ℕ) → length w ≤ fuel → Walk prog text l i w q z
+    → Exit prog text (Star r) next i w q z
+loop_sound prog text pa ea sa r g ia l s next hd ha q nq out fuel i [] z len walk = absurd (nq (sym walk.0))
+loop_sound prog text pa ea sa r g ia l s next hd ha q nq out zero i (m ∷ w) z len walk = absurd omega
+loop_sound prog text pa ea sa r g ia l s next hd ha q nq out (suc fuel) i (m ∷ w) z len walk =
+    elim (walk_split prog text l g (ea s l) next i m w q z hd walk) [
+      | inl wa ↦
+        let e1 = ia s l ha i w q z wa out in
+        let e2 = loop_sound prog text pa ea sa r g ia l s next hd ha q nq out fuel e1.0 e1.2 z (omega (e1.3)) e1.4 in
+        (e2.0, (suc e2.1.0, (e1.0, e1.1, e2.1.1)), e2.2, omega (e1.3, e2.3), e2.4)
+      | inr wn ↦ (i, (0, refl), w, omega, wn)
+    ]
+
+pub sound_plus : (prog : List Inst) (text : List ℕ) (pa : ℕ → ℕ → List Inst) (ea : ℕ → ℕ → ℕ) (sa : ℕ)
+    (r : ℕ → ℕ → Type 0) (g : Bool) → SizeAt pa sa → SoundAt prog text pa ea sa r
+    → (base next : ℕ) → Sub prog base (plus pa ea sa g base next) → (i : ℕ) (w : List Bool) (q z : ℕ)
+    → Walk prog text (ea base (base + sa)) i w q z → Outside base (suc sa) q → Exit prog text (Plus r) next i w q z
+sound_plus prog text pa ea sa r g hs ia base next h i w q z walk out =
+    let l = base + sa in
+    let last = [ split g (ea base l) next ] in
+    let ha = sub_left prog base (pa base l) last h in
+    let hl = sub_right prog base (pa base l) last l (omega (hs base l)) h in
+    let hd = sub_head prog l (split g (ea base l) next) [] l refl hl in
+    let e1 = ia base l ha i w q z walk (out_sub base (suc sa) base sa q omega omega out) in
+    let e2 = loop_sound prog text pa ea sa r g ia l base next hd ha q (λ e. inside base (suc sa) q omega omega out)
+      (out_sub base (suc sa) base sa q omega omega out) (length e1.2) e1.0 e1.2 z omega e1.4 in
+    (e2.0, (e2.1.0, (e1.0, e1.1, e2.1.1)), e2.2, omega (e1.3, e2.3), e2.4)
+
+pub sound_star : (prog : List Inst) (text : List ℕ) (pa : ℕ → ℕ → List Inst) (ea : ℕ → ℕ → ℕ) (sa : ℕ)
+    (r : ℕ → ℕ → Type 0) (g : Bool) → SizeAt pa sa → SoundAt prog text pa ea sa r
+    → (ra : Bool) (base next : ℕ) → Sub prog base (star ra pa ea sa g base next) → (i : ℕ) (w : List Bool) (q z : ℕ)
+    → Walk prog text base i w q z → Outside base (cond ra (suc sa) (suc (suc sa))) q
+    → Exit prog text (Star r) next i w q z
+sound_star prog text pa ea sa r g hs ia true base next h i w q z walk out =
+    let hd = sub_head prog base (split g (ea (suc base) base) next) (pa (suc base) base) base refl h in
+    let ha = sub_tail prog base (split g (ea (suc base) base) next) (pa (suc base) base) (suc base) refl h in
+    loop_sound prog text pa ea sa r g ia base (suc base) next hd ha q (λ e. inside base (suc sa) q omega omega out)
+      (out_sub base (suc sa) (suc base) sa q omega omega out) (length w) i w z omega walk
+sound_star prog text pa ea sa r g hs ia false base next h i [] q z walk out =
+    absurd (inside base (suc (suc sa)) q (omega (walk.0)) (omega (walk.0)) out)
+sound_star prog text pa ea sa r g hs ia false base next h i (m ∷ w) q z walk out =
+    let l = suc (base + sa) in
+    let x = ea (suc base) l in
+    let last = [ split g x next ] in
+    let hd = sub_head prog base (split g x next) (pa (suc base) l ++ last) base refl h in
+    let ht = sub_tail prog base (split g x next) (pa (suc base) l ++ last) (suc base) refl h in
+    let ha = sub_left prog (suc base) (pa (suc base) l) last ht in
+    let hl = sub_right prog (suc base) (pa (suc base) l) last l (omega (hs (suc base) l)) ht in
+    let hd2 = sub_head prog l (split g x next) [] l refl hl in
+    elim (walk_split prog text base g x next i m w q z hd walk) [
+      | inl wa ↦
+        let e1 = ia (suc base) l ha i w q z wa (out_sub base (suc (suc sa)) (suc base) sa q omega omega out) in
+        let e2 = loop_sound prog text pa ea sa r g ia l (suc base) next hd2 ha q
+          (λ e. inside base (suc (suc sa)) q omega omega out)
+          (out_sub base (suc (suc sa)) (suc base) sa q omega omega out) (length e1.2) e1.0 e1.2 z omega e1.4 in
+        (e2.0, (suc e2.1.0, (e1.0, e1.1, e2.1.1)), e2.2, omega (e1.3, e2.3), e2.4)
+      | inr wn ↦ (i, (0, refl), w, omega, wn)
+    ]
+
+pub sound : (prog : List Inst) (text : List ℕ) (n : Node) → SoundAt prog text (points n) (entry n) (size n) (Matches n text)
+sound prog text Empty base next h i w q z walk out = (i, refl, w, omega, walk)
+sound prog text (Class rs) base next h i [] q z walk out = absurd (inside base 1 q (omega (walk.0)) (omega (walk.0)) out)
+sound prog text (Class rs) base next h i (m ∷ w) q z walk out =
+    let st = walk_at prog text base (Char rs next) i m w q z (sub_head prog base (Char rs next) [] base refl h) walk in
+    (suc i, (refl, st.0, st.1), w, omega, st.2)
+sound prog text (Look kind) base next h i [] q z walk out = absurd (inside base 1 q (omega (walk.0)) (omega (walk.0)) out)
+sound prog text (Look kind) base next h i (m ∷ w) q z walk out =
+    let st = walk_at prog text base (Check kind next) i m w q z (sub_head prog base (Check kind next) [] base refl h) walk in
+    (i, (refl, st.0), w, omega, st.1)
+sound prog text (Cat a b) base next h i w q z walk out =
+    let nb = entry b (base + size a) next in
+    let la = points a base nb in
+    let lb = points b (base + size a) next in
+    let ha = sub_left prog base la lb h in
+    let hb = sub_right prog base la lb (base + size a) (omega (length_points a base nb)) h in
+    let ea = sound prog text a base nb ha i w q z walk (out_sub base (size a + size b) base (size a) q omega omega out) in
+    let eb = sound prog text b (base + size a) next hb ea.0 ea.2 q z ea.4
+      (out_sub base (size a + size b) (base + size a) (size b) q omega omega out) in
+    (eb.0, (ea.0, ea.1, eb.1), eb.2, omega (ea.3, eb.3), eb.4)
+sound prog text (Alt a b) base next h i [] q z walk out =
+    absurd (inside base (suc (size a + size b)) q (omega (walk.0)) (omega (walk.0)) out)
+sound prog text (Alt a b) base next h i (true ∷ w) q z walk out =
+    let la = points a (suc base) next in
+    let lb = points b (suc (base + size a)) next in
+    let x = Split (entry a (suc base) next) (entry b (suc (base + size a)) next) in
+    let ht = sub_tail prog base x (la ++ lb) (suc base) refl h in
+    let st = walk_at prog text base x i true w q z (sub_head prog base x (la ++ lb) base refl h) walk in
+    let e = sound prog text a (suc base) next (sub_left prog (suc base) la lb ht) i w q z st
+      (out_sub base (suc (size a + size b)) (suc base) (size a) q omega omega out) in
+    (e.0, inl e.1, e.2, omega (e.3), e.4)
+sound prog text (Alt a b) base next h i (false ∷ w) q z walk out =
+    let la = points a (suc base) next in
+    let lb = points b (suc (base + size a)) next in
+    let x = Split (entry a (suc base) next) (entry b (suc (base + size a)) next) in
+    let ht = sub_tail prog base x (la ++ lb) (suc base) refl h in
+    let st = walk_at prog text base x i false w q z (sub_head prog base x (la ++ lb) base refl h) walk in
+    let e = sound prog text b (suc (base + size a)) next
+      (sub_right prog (suc base) la lb (suc (base + size a)) (omega (length_points a (suc base) next)) ht) i w q z st
+      (out_sub base (suc (size a + size b)) (suc (base + size a)) (size b) q omega omega out) in
+    (e.0, inr e.1, e.2, omega (e.3), e.4)
+sound prog text (Group g a) base next h i [] q z walk out =
+    absurd (inside base (suc (suc (size a))) q (omega (walk.0)) (omega (walk.0)) out)
+sound prog text (Group g a) base next h i (m ∷ w) q z walk out =
+    let l = suc (base + size a) in
+    let la = points a (suc base) l in
+    let x = Save (2 * g) (entry a (suc base) l) in
+    let close = Save (suc (2 * g)) next in
+    let ht = sub_tail prog base x (la ++ [ close ]) (suc base) refl h in
+    let hs = sub_right prog (suc base) la [ close ] l (omega (length_points a (suc base) l)) ht in
+    let st = walk_at prog text base x i m w q z (sub_head prog base x (la ++ [ close ]) base refl h) walk in
+    let e = sound prog text a (suc base) l (sub_left prog (suc base) la [ close ] ht) i w q z st
+      (out_sub base (suc (suc (size a))) (suc base) (size a) q omega omega out) in
+    leave e.0 e.1 e.2 e.3 e.4
+  where
+    leave : (j : ℕ) → Matches a text i j → (w2 : List Bool) → length w2 ≤ length w
+        → Walk prog text (suc (base + size a)) j w2 q z → Exit prog text (Matches a text) next i (m ∷ w) q z
+    leave j ma [] len wk = absurd (inside base (suc (suc (size a))) q (omega (wk.0)) (omega (wk.0)) out)
+    leave j ma (m2 ∷ w3) len wk =
+        let hs = sub_right prog (suc base) (points a (suc base) (suc (base + size a))) [ Save (suc (2 * g)) next ]
+          (suc (base + size a)) (omega (length_points a (suc base) (suc (base + size a))))
+          (sub_tail prog base (Save (2 * g) (entry a (suc base) (suc (base + size a))))
+            (points a (suc base) (suc (base + size a)) ++ [ Save (suc (2 * g)) next ]) (suc base) refl h) in
+        let s2 = walk_at prog text (suc (base + size a)) (Save (suc (2 * g)) next) j m2 w3 q z
+          (sub_head prog (suc (base + size a)) (Save (suc (2 * g)) next) [] (suc (base + size a)) refl hs) wk in
+        (j, ma, w3, omega, s2)
+sound prog text (Repeat low (Some top) g a) base next h i w q z walk out =
+    let sa = size a in
+    let d = top - low in
+    let bc = base + low * sa in
+    let ce = chain_entry d bc next in
+    let lc = copies low (points a) (entry a) sa base ce in
+    let lh = chain d (points a) (entry a) sa g bc next in
+    let h1 = sub_left prog base lc lh h in
+    let h2 = sub_right prog base lc lh bc (omega (length_copies (points a) (entry a) sa (length_points a) low base ce)) h in
+    let e1 = sound_copies prog text (points a) (entry a) sa (Matches a text) (length_points a) (sound prog text a) low
+      base ce h1 i w q z walk (out_sub base (low * sa + d * suc sa) base (low * sa) q omega omega out) in
+    let e2 = sound_chain prog text (points a) (entry a) sa (Matches a text) g (length_points a) (sound prog text a) d
+      bc next h2 e1.0 e1.2 q z e1.4 (out_sub base (low * sa + d * suc sa) bc (d * suc sa) q omega omega out) in
+    (e2.0, (low + e2.1.0, omega, omega (e2.1.1), times_app (Matches a text) low e2.1.0 (low + e2.1.0) i e1.0 e2.0 refl e1.1 e2.1.2),
+      e2.2, omega (e1.3, e2.3), e2.4)
+sound prog text (Repeat zero None g a) base next h i w q z walk out =
+    let e = sound_star prog text (points a) (entry a) (size a) (Matches a text) g (length_points a) (sound prog text a)
+      (reads a) base next h i w q z walk out in
+    (e.0, (e.1.0, omega, tt, e.1.1), e.2, e.3, e.4)
+sound prog text (Repeat (suc l) None g a) base next h i w q z walk out =
+    let sa = size a in
+    let k = suc l - 1 in
+    let bp = base + k * sa in
+    let ce = entry a bp (base + suc l * sa) in
+    let lc = copies k (points a) (entry a) sa base ce in
+    let lp = plus (points a) (entry a) sa g bp next in
+    let one : k ≡ l = omega in
+    let ks : k * sa ≡ l * sa = ap (λ t. t * sa) one in
+    let same : base + suc l * sa ≡ bp + sa = omega (ks, suc-mul l sa) in
+    let h' : Sub prog base (lc ++ lp) = rw (eqb_suc l) at h in
+    let walk' : Walk prog text (copies_entry k (entry a) sa base ce) i w q z = rw (eqb_suc l) at walk in
+    let out' : Outside base (suc l * sa + 1) q = rw (eqb_suc l) at out in
+    let h1 = sub_left prog base lc lp h' in
+    let h2 = sub_right prog base lc lp bp (omega (length_copies (points a) (entry a) sa (length_points a) k base ce)) h' in
+    let e1 = sound_copies prog text (points a) (entry a) sa (Matches a text) (length_points a) (sound prog text a) k
+      base ce h1 i w q z walk' (out_sub base (suc l * sa + 1) base (k * sa) q omega (omega (ks, suc-mul l sa)) out') in
+    let w1 : Walk prog text (entry a bp (bp + sa)) e1.0 e1.2 q z = subst (λ t. Walk prog text (entry a bp t) e1.0 e1.2 q z) same e1.4 in
+    let e2 = sound_plus prog text (points a) (entry a) sa (Matches a text) g (length_points a) (sound prog text a)
+      bp next h2 e1.0 e1.2 q z w1 (out_sub base (suc l * sa + 1) bp (suc sa) q omega (omega (ks, suc-mul l sa)) out') in
+    (e2.0, (k + suc e2.1.0, omega, tt, times_app (Matches a text) k (suc e2.1.0) (k + suc e2.1.0) i e1.0 e2.0 refl e1.1 e2.1.1),
+      e2.2, omega (e1.3, e2.3), e2.4)
+
+-- ---- Completeness: a match of a node gives a walk through its points
+
+pub complete_copies : (prog : List Inst) (text : List ℕ) (pa : ℕ → ℕ → List Inst) (ea : ℕ → ℕ → ℕ) (sa : ℕ)
+    (r : ℕ → ℕ → Type 0) → SizeAt pa sa → CompleteAt prog text pa ea r
+    → (k : ℕ) → CompleteAt prog text (copies k pa ea sa) (copies_entry k ea sa) (Times r k)
+complete_copies prog text pa ea sa r hs ia zero base next h i j t = ([], (refl, t))
+complete_copies prog text pa ea sa r hs ia (suc k) base next h i j t =
+    let ce = copies_entry k ea sa (base + sa) next in
+    let rest = copies k pa ea sa (base + sa) next in
+    let ha = sub_left prog base (pa base ce) rest h in
+    let hc = sub_right prog base (pa base ce) rest (base + sa) (omega (hs base ce)) h in
+    let wa = ia base ce ha i t.0 t.1 in
+    let wc = complete_copies prog text pa ea sa r hs ia k (base + sa) next hc t.0 j t.2 in
+    (wa.0 ++ wc.0, walk_append prog text (ea base ce) i wa.0 ce t.0 wc.0 next j wa.1 wc.1)
+
+pub complete_chain : (prog : List Inst) (text : List ℕ) (pa : ℕ → ℕ → List Inst) (ea : ℕ → ℕ → ℕ) (sa : ℕ)
+    (r : ℕ → ℕ → Type 0) (g : Bool) → SizeAt pa sa → CompleteAt prog text pa ea r
+    → (k m base next : ℕ) → Sub prog base (chain k pa ea sa g base next) → (i j : ℕ) → m ≤ k → Times r m i j
+    → (w : List Bool) × Walk prog text (chain_entry k base next) i w next j
+complete_chain prog text pa ea sa r g hs ia zero zero base next h i j le t = ([], (refl, t))
+complete_chain prog text pa ea sa r g hs ia zero (suc m) base next h i j le t = absurd omega
+complete_chain prog text pa ea sa r g hs ia (suc k) zero base next h i j le t =
+    let ce = chain_entry k (suc (base + sa)) next in
+    let x = ea (suc base) ce in
+    let rest = chain k pa ea sa g (suc (base + sa)) next in
+    let hd = sub_head prog base (split g x next) (pa (suc base) ce ++ rest) base refl h in
+    let st = split_skip prog text base g x next i [] next j hd (refl, t) in
+    ([ st.0 ], st.1)
+complete_chain prog text pa ea sa r g hs ia (suc k) (suc m) base next h i j le t =
+    let ce = chain_entry k (suc (base + sa)) next in
+    let x = ea (suc base) ce in
+    let rest = chain k pa ea sa g (suc (base + sa)) next in
+    let hd = sub_head prog base (split g x next) (pa (suc base) ce ++ rest) base refl h in
+    let ht = sub_tail prog base (split g x next) (pa (suc base) ce ++ rest) (suc base) refl h in
+    let ha = sub_left prog (suc base) (pa (suc base) ce) rest ht in
+    let hc = sub_right prog (suc base) (pa (suc base) ce) rest (suc (base + sa)) (omega (hs (suc base) ce)) ht in
+    let wa = ia (suc base) ce ha i t.0 t.1 in
+    let wc = complete_chain prog text pa ea sa r g hs ia k m (suc (base + sa)) next hc t.0 j omega t.2 in
+    let st = split_take prog text base g x next i (wa.0 ++ wc.0) next j hd
+      (walk_append prog text x i wa.0 ce t.0 wc.0 next j wa.1 wc.1) in
+    (st.0 ∷ (wa.0 ++ wc.0), st.1)
+
+pub loop_complete : (prog : List Inst) (text : List ℕ) (pa : ℕ → ℕ → List Inst) (ea : ℕ → ℕ → ℕ)
+    (r : ℕ → ℕ → Type 0) (g : Bool) → CompleteAt prog text pa ea r
+    → (l s next : ℕ) → get_or prog l Match ≡ split g (ea s l) next → Sub prog s (pa s l)
+    → (m i j : ℕ) → Times r m i j → (w : List Bool) × Walk prog text l i w next j
+loop_complete prog text pa ea r g ia l s next hd ha zero i j t =
+    let st = split_skip prog text l g (ea s l) next i [] next j hd (refl, t) in
+    ([ st.0 ], st.1)
+loop_complete prog text pa ea r g ia l s next hd ha (suc m) i j t =
+    let wa = ia s l ha i t.0 t.1 in
+    let wl = loop_complete prog text pa ea r g ia l s next hd ha m t.0 j t.2 in
+    let st = split_take prog text l g (ea s l) next i (wa.0 ++ wl.0) next j hd
+      (walk_append prog text (ea s l) i wa.0 l t.0 wl.0 next j wa.1 wl.1) in
+    (st.0 ∷ (wa.0 ++ wl.0), st.1)
+
+pub complete_plus : (prog : List Inst) (text : List ℕ) (pa : ℕ → ℕ → List Inst) (ea : ℕ → ℕ → ℕ) (sa : ℕ)
+    (r : ℕ → ℕ → Type 0) (g : Bool) → SizeAt pa sa → CompleteAt prog text pa ea r
+    → (base next : ℕ) → Sub prog base (plus pa ea sa g base next) → (i j : ℕ) → Plus r i j
+    → (w : List Bool) × Walk prog text (ea base (base + sa)) i w next j
+complete_plus prog text pa ea sa r g hs ia base next h i j p =
+    let l = base + sa in
+    let last = [ split g (ea base l) next ] in
+    let ha = sub_left prog base (pa base l) last h in
+    let hl = sub_right prog base (pa base l) last l (omega (hs base l)) h in
+    let hd = sub_head prog l (split g (ea base l) next) [] l refl hl in
+    let wa = ia base l ha i p.1.0 p.1.1 in
+    let wl = loop_complete prog text pa ea r g ia l base next hd ha p.0 p.1.0 j p.1.2 in
+    (wa.0 ++ wl.0, walk_append prog text (ea base l) i wa.0 l p.1.0 wl.0 next j wa.1 wl.1)
+
+pub complete_star : (prog : List Inst) (text : List ℕ) (pa : ℕ → ℕ → List Inst) (ea : ℕ → ℕ → ℕ) (sa : ℕ)
+    (r : ℕ → ℕ → Type 0) (g : Bool) → SizeAt pa sa → CompleteAt prog text pa ea r
+    → (ra : Bool) (base next : ℕ) → Sub prog base (star ra pa ea sa g base next) → (m i j : ℕ) → Times r m i j
+    → (w : List Bool) × Walk prog text base i w next j
+complete_star prog text pa ea sa r g hs ia true base next h m i j t =
+    let hd = sub_head prog base (split g (ea (suc base) base) next) (pa (suc base) base) base refl h in
+    let ha = sub_tail prog base (split g (ea (suc base) base) next) (pa (suc base) base) (suc base) refl h in
+    loop_complete prog text pa ea r g ia base (suc base) next hd ha m i j t
+complete_star prog text pa ea sa r g hs ia false base next h zero i j t =
+    let l = suc (base + sa) in
+    let x = ea (suc base) l in
+    let hd = sub_head prog base (split g x next) (pa (suc base) l ++ [ split g x next ]) base refl h in
+    let st = split_skip prog text base g x next i [] next j hd (refl, t) in
+    ([ st.0 ], st.1)
+complete_star prog text pa ea sa r g hs ia false base next h (suc m) i j t =
+    let l = suc (base + sa) in
+    let x = ea (suc base) l in
+    let last = [ split g x next ] in
+    let hd = sub_head prog base (split g x next) (pa (suc base) l ++ last) base refl h in
+    let ht = sub_tail prog base (split g x next) (pa (suc base) l ++ last) (suc base) refl h in
+    let ha = sub_left prog (suc base) (pa (suc base) l) last ht in
+    let hl = sub_right prog (suc base) (pa (suc base) l) last l (omega (hs (suc base) l)) ht in
+    let hd2 = sub_head prog l (split g x next) [] l refl hl in
+    let wa = ia (suc base) l ha i t.0 t.1 in
+    let wl = loop_complete prog text pa ea r g ia l (suc base) next hd2 ha m t.0 j t.2 in
+    let st = split_take prog text base g x next i (wa.0 ++ wl.0) next j hd
+      (walk_append prog text x i wa.0 l t.0 wl.0 next j wa.1 wl.1) in
+    (st.0 ∷ (wa.0 ++ wl.0), st.1)
+
+pub complete : (prog : List Inst) (text : List ℕ) (n : Node) → CompleteAt prog text (points n) (entry n) (Matches n text)
+complete prog text Empty base next h i j t = ([], (refl, t))
+complete prog text (Class rs) base next h i j t =
+    (false ∷ [], walk_mk prog text base (Char rs next) i false [] next j (sub_head prog base (Char rs next) [] base refl h)
+      (t.1, t.2, (refl, sym t.0)))
+complete prog text (Look kind) base next h i j t =
+    (false ∷ [], walk_mk prog text base (Check kind next) i false [] next j
+      (sub_head prog base (Check kind next) [] base refl h) (t.1, (refl, sym t.0)))
+complete prog text (Cat a b) base next h i j t =
+    let nb = entry b (base + size a) next in
+    let la = points a base nb in
+    let lb = points b (base + size a) next in
+    let wa = complete prog text a base nb (sub_left prog base la lb h) i t.0 t.1 in
+    let wb = complete prog text b (base + size a) next
+      (sub_right prog base la lb (base + size a) (omega (length_points a base nb)) h) t.0 j t.2 in
+    (wa.0 ++ wb.0, walk_append prog text (entry a base nb) i wa.0 nb t.0 wb.0 next j wa.1 wb.1)
+complete prog text (Alt a b) base next h i j (inl t) =
+    let la = points a (suc base) next in
+    let lb = points b (suc (base + size a)) next in
+    let x = Split (entry a (suc base) next) (entry b (suc (base + size a)) next) in
+    let ht = sub_tail prog base x (la ++ lb) (suc base) refl h in
+    let wa = complete prog text a (suc base) next (sub_left prog (suc base) la lb ht) i j t in
+    (true ∷ wa.0, walk_mk prog text base x i true wa.0 next j (sub_head prog base x (la ++ lb) base refl h) wa.1)
+complete prog text (Alt a b) base next h i j (inr t) =
+    let la = points a (suc base) next in
+    let lb = points b (suc (base + size a)) next in
+    let x = Split (entry a (suc base) next) (entry b (suc (base + size a)) next) in
+    let ht = sub_tail prog base x (la ++ lb) (suc base) refl h in
+    let wb = complete prog text b (suc (base + size a)) next
+      (sub_right prog (suc base) la lb (suc (base + size a)) (omega (length_points a (suc base) next)) ht) i j t in
+    (false ∷ wb.0, walk_mk prog text base x i false wb.0 next j (sub_head prog base x (la ++ lb) base refl h) wb.1)
+complete prog text (Group g a) base next h i j t =
+    let l = suc (base + size a) in
+    let la = points a (suc base) l in
+    let x = Save (2 * g) (entry a (suc base) l) in
+    let close = Save (suc (2 * g)) next in
+    let ht = sub_tail prog base x (la ++ [ close ]) (suc base) refl h in
+    let hs = sub_right prog (suc base) la [ close ] l (omega (length_points a (suc base) l)) ht in
+    let wa = complete prog text a (suc base) l (sub_left prog (suc base) la [ close ] ht) i j t in
+    let wc : Walk prog text l j (false ∷ []) next j =
+      walk_mk prog text l close j false [] next j (sub_head prog l close [] l refl hs) (refl, refl) in
+    let wl = walk_append prog text (entry a (suc base) l) i wa.0 l j (false ∷ []) next j wa.1 wc in
+    (false ∷ (wa.0 ++ (false ∷ [])), walk_mk prog text base x i false (wa.0 ++ (false ∷ [])) next j
+      (sub_head prog base x (la ++ [ close ]) base refl h) wl)
+complete prog text (Repeat low (Some top) g a) base next h i j t =
+    let sa = size a in
+    let d = top - low in
+    let bc = base + low * sa in
+    let ce = chain_entry d bc next in
+    let lc = copies low (points a) (entry a) sa base ce in
+    let lh = chain d (points a) (entry a) sa g bc next in
+    let h1 = sub_left prog base lc lh h in
+    let h2 = sub_right prog base lc lh bc (omega (length_copies (points a) (entry a) sa (length_points a) low base ce)) h in
+    let parts = times_split (Matches a text) low (t.0 - low) t.0 i j omega t.3 in
+    let wc = complete_copies prog text (points a) (entry a) sa (Matches a text) (length_points a) (complete prog text a)
+      low base ce h1 i parts.0 parts.1 in
+    let wh = complete_chain prog text (points a) (entry a) sa (Matches a text) g (length_points a) (complete prog text a)
+      d (t.0 - low) bc next h2 parts.0 j omega parts.2 in
+    (wc.0 ++ wh.0, walk_append prog text (copies_entry low (entry a) sa base ce) i wc.0 ce parts.0 wh.0 next j wc.1 wh.1)
+complete prog text (Repeat zero None g a) base next h i j t =
+    complete_star prog text (points a) (entry a) (size a) (Matches a text) g (length_points a) (complete prog text a)
+      (reads a) base next h t.0 i j t.3
+complete prog text (Repeat (suc l) None g a) base next h i j t =
+    let sa = size a in
+    let k = suc l - 1 in
+    let bp = base + k * sa in
+    let ce = entry a bp (base + suc l * sa) in
+    let lc = copies k (points a) (entry a) sa base ce in
+    let lp = plus (points a) (entry a) sa g bp next in
+    let one : k ≡ l = omega in
+    let ks : k * sa ≡ l * sa = ap (λ x. x * sa) one in
+    let same : base + suc l * sa ≡ bp + sa = omega (ks, suc-mul l sa) in
+    let h' : Sub prog base (lc ++ lp) = rw (eqb_suc l) at h in
+    let h1 = sub_left prog base lc lp h' in
+    let h2 = sub_right prog base lc lp bp (omega (length_copies (points a) (entry a) sa (length_points a) k base ce)) h' in
+    let parts = times_split (Matches a text) k (suc (t.0 - suc l)) t.0 i j omega t.3 in
+    let wc = complete_copies prog text (points a) (entry a) sa (Matches a text) (length_points a) (complete prog text a)
+      k base ce h1 i parts.0 parts.1 in
+    let wp = complete_plus prog text (points a) (entry a) sa (Matches a text) g (length_points a) (complete prog text a)
+      bp next h2 parts.0 j (t.0 - suc l, parts.2) in
+    let wp' : Walk prog text ce parts.0 wp.0 next j = subst (λ x. Walk prog text (entry a bp x) parts.0 wp.0 next j) (sym same) wp.1 in
+    rw (eqb_suc l) (wc.0 ++ wp.0, walk_append prog text (copies_entry k (entry a) sa base ce) i wc.0 ce parts.0 wp.0 next j wc.1 wp')
+
+-- ---- The whole program
+
+-- The point of `Match`: the last one.
+abbrev pub finish : Node → ℕ
+finish n = size (Group 0 n)
+
+pub program_self : (n : Node) → Sub (program n) 0 (points (Group 0 n) 0 (finish n))
+program_self n k lt =
+    let prog = program n in
+    let pts = points (Group 0 n) 0 (finish n) in
+    let z : 0 + k ≡ k = omega in
+    ap (λ t. get_or prog t Match) z ∙ get_or-append pts [ Match ] Match k lt
+
+pub program_finish : (n : Node) → get_or (program n) (finish n) Match ≡ Match
+program_finish n =
+    let pts = points (Group 0 n) 0 (finish n) in
+    get_or-append_right pts [ Match ] Match (finish n) (omega (length_points (Group 0 n) 0 (finish n)))
+      ∙ ap (λ t. get_or [ Match ] t Match) zero_at
+  where
+    zero_at : finish n - length (points (Group 0 n) 0 (finish n)) ≡ 0
+    zero_at = omega (length_points (Group 0 n) 0 (finish n))
+
+pub length_program : (n : Node) → length (program n) ≡ suc (finish n)
+length_program n = omega (length-append (points (Group 0 n) 0 (finish n)) [ Match ], length_points (Group 0 n) 0 (finish n))
+
+-- No walk goes on from `Match`.
+pub from_finish : (n : Node) (text : List ℕ) (j : ℕ) (w : List Bool) (e : ℕ) → Walk (program n) text (finish n) j w (finish n) e
+    → j ≡ e
+from_finish n text j [] e wk = wk.1
+from_finish n text j (m ∷ w) e wk = absurd (walk_at (program n) text (finish n) Match j m w (finish n) e (program_finish n) wk)
+
+pub accept_sound : (n : Node) (text : List ℕ) (i : ℕ) (w : List Bool) (j : ℕ)
+    → Walk (program n) text 0 i w (finish n) j → Matches n text i j
+accept_sound n text i w j wk =
+    let e = sound (program n) text (Group 0 n) 0 (finish n) (program_self n) i w (finish n) j wk (inr omega) in
+    subst (λ x. Matches n text i x) (from_finish n text e.0 e.2 j e.4) e.1
+
+pub accept_complete : (n : Node) (text : List ℕ) (i j : ℕ) → Matches n text i j
+    → (w : List Bool) × Walk (program n) text 0 i w (finish n) j
+accept_complete n text i j t = complete (program n) text (Group 0 n) 0 (finish n) (program_self n) i j t
