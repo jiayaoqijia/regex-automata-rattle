@@ -46,16 +46,16 @@
 
 > [!IMPORTANT]
 > **Proved:** what a pattern matches, by rules on its syntax tree; that the compiler builds the crate's graph of it;
-> that the PikeVM's match is a match, that none starts earlier, and that it finds one whenever one exists; that it adds
-> at most (length + 1) × (size + 3) threads; and that no function of the library panics.
+> that the PikeVM's match is a match, that none starts earlier, that it finds one whenever one exists, and that its end
+> is the leftmost-first one, the end of the first way through the graph in the order of preference; that it adds at
+> most (length + 1) × (size + 3) threads; that searching a class by halves gives what a scan gives; and that no
+> function of the library panics.
 > **Only tested:** the parser, which reads the syntax of regex-syntax with the flags `i`, `m`, `s`, `U`, `x`, `R` and
 > `u`, classes with `&&`, `--` and `~~`, ASCII and Unicode classes, case folding, `\b` and its kinds, named groups and
-> counted repetitions; which end of a match the PikeVM prefers (leftmost-first); the groups of `captures`; and
-> `find_iter` and `captures_iter`. They are compared with the crate in every case that it runs.
+> counted repetitions; the groups of `captures`; and `find_iter` and `captures_iter`. They are compared with the crate in every case that it runs.
 > **Missing:** byte patterns (`regex::bytes`), binary Unicode properties such as `\p{Alphabetic}`, script extensions,
-> word and sentence breaks, sets of patterns, and the crate's faster engines. It is 1.2 to 1.5 times as slow as the
-> crate's own PikeVM on ASCII classes, 5.5 times on `\w`, and far slower than `regex::Regex`. The [whole
-> list](#what-is-missing) is below.
+> word and sentence breaks, sets of patterns, and the crate's faster engines. It is 1.2 to 1.7 times as slow as the
+> crate's own PikeVM, `\w` included, and far slower than `regex::Regex`. The [whole list](#what-is-missing) is below.
 
 A regular expression decides which logs get flagged, which input a server lets through, and what a tool replaces in a
 file. Rust's `regex` crate picks one of several engines for each search. The slowest of them, the PikeVM, works for
@@ -83,10 +83,11 @@ assert!(re.find("no pairs").is_none());
 |:--|:--|
 | A span that the PikeVM gives matches the pattern by the rules on its tree, and no match starts earlier | **Proved**, for every tree and text |
 | If it finds nothing, no span of the text matches | **Proved** |
+| Its end is the leftmost-first one: that of the first way through the graph, in the order of preference | **Proved** |
 | It adds at most (length + 1) × (size + 3) threads | **Proved** |
 | No function panics, the parser included | **Proved**, for every input |
-| The parser reads a pattern as regex-syntax does, and the PikeVM picks the crate's end and groups | **Tested**: the same in all 90,529 cases that both take, 0 different |
-| It runs in 1.2 to 1.5 times the time of the crate's PikeVM with ASCII classes, and compiles a pattern 19 times as fast | **Measured**, on one machine |
+| The parser reads a pattern as regex-syntax does, and the groups are the crate's | **Tested**: the same in all 90,529 cases that both take, 0 different |
+| It runs in 1.2 to 1.7 times the time of the crate's PikeVM, and compiles a pattern 16 times as fast | **Measured**, on one machine |
 
 **Related work.** [coilregex](https://github.com/iluebbe/coilregex/tree/c6cdef8e777c164b07524ace4cc43a5144d85040/coilregex)
 is a proved regular expression engine in Rattle, for bytes, with leftmost-longest matches and a small syntax.
@@ -187,7 +188,7 @@ flowchart LR
     pat["pattern text"] --> parse["<b>parse</b><br/>tested"]
     parse --> tree["syntax tree"]
     tree --> compile["<b>compile</b><br/>proved: gives program n"]
-    compile --> pike["<b>pike</b><br/>proved: leftmost start,<br/>a real match, none missed"]
+    compile --> pike["<b>pike</b><br/>proved: a real match, none missed,<br/>the leftmost-first one"]
     tree -. "Matches, by rules" .-> spec["the definition"]
     pike -. "accept_sound, accept_complete" .-> spec
     classDef good fill:#d3f9d8,stroke:#2b8a3e,color:#1b1b1b
@@ -229,8 +230,29 @@ pub fn find_chars(pattern: &Node, text: &[u32]) -> Option<(Option<(usize, usize)
     }
 ```
 
-`is_match_chars` is true exactly if some span matches. `Regex::find` and `Regex::is_match` run the same `pike` on the
+`is_match_chars` is true exactly if some span matches. `Regex::find` and `Regex::is_match` run the same PikeVM on the
 program that `compile` gave, and turn positions of characters into byte offsets.
+
+**The PikeVM picks the crate's end.** One more clause of `find_chars` says which match it gives:
+
+```rattle
+    ensures ends {
+        (f : Option (ℕ × ℕ)) (steps : ℕ) → result ≡ Some (f, steps) → f ≡ specs.first_match pattern.now text.now
+    }
+```
+
+`first_match` is a search written as clauses in [`specs/Lib.antt`](regex_automata/specs/Lib.antt), apart from the
+PikeVM. It tries the starts from the left, and from each start it follows the ways of the graph depth first, in the
+order of preference: at a choice the first branch, then the second. A way that comes back to a point without reading
+is cut, as the PikeVM drops a thread that is already in its list. The answer is the first start that has a way to the
+end, with the end of its first way. The proof keeps, through each step of `add` and of the scan, an equation between
+what the PikeVM's lists give, read in order, and what this search still has to give.
+
+**A large class is searched by halves.** `sorted_classes` marks the classes whose ranges are in order and apart, and
+is proved to mark only those. The PikeVM searches a marked class by halving (`in_sorted`), which is proved to give
+what the scan from the start (`in_ranges`) gives for such a list. `Regex::new` marks the classes once. The parser
+sorts and joins the ranges of every class it builds; a tree built by hand may have a class out of order, which is then
+scanned.
 
 **Nothing panics.** The library's root says `#![never_panics]`, so this is proved of every function, also of the parser
 and of `Regex`. That every call ends is not proved.
@@ -243,12 +265,10 @@ that covers.
 | Part | How |
 |:--|:--|
 | The parser, and the refusals | Its tree gives the crate's answers on every case, and it refuses what the crate refuses |
-| Which end the PikeVM picks for a start, the leftmost-first one | The first match and every match of `find_iter` agree with the crate's |
 | The groups of a match | `captures_iter` agrees with the crate's on every group of every match |
 | Byte offsets, and the rule for an empty match right after another | The same comparison |
 
-The proofs speak of where a match starts, and that it is one, but not yet of the priorities that pick its end. That is
-the next step.
+The proofs say which match is found, but not yet where its groups are. That is the next step.
 
 ### What the proofs rest on
 
@@ -261,11 +281,12 @@ Lines, with comments:
 
 | Code | Contracts and specification | Proofs |
 |--:|--:|--:|
-| 593 proved, 1,791 tested only | 1,221 | 2,521 |
+| 699 proved, 1,797 tested only | 1,413 | 4,076 |
 
 Most of the proofs are about the graph: that the compiler's points fit together, that a walk through a repetition is a
 repetition of walks, and that the PikeVM's list of threads, with the points it marks as seen, keeps every walk that may
-still match. Before any proof, a backtracking model of the definition in Rust was compared with the crate's PikeVM in
+still match. About a third are about order: that the lists, read in order, give the first way of the search by
+preference, for which `add` keeps a ghost note of the points each way on its stack may still pass. Before any proof, a backtracking model of the definition in Rust was compared with the crate's PikeVM in
 23.9 million searches, to settle how the graph cuts empty loops.
 
 ## Design
@@ -299,6 +320,8 @@ them, and `Regex` turns positions into byte offsets.
 | `is_match_chars(&Node, &[u32])` | Whether some span matches | Proved |
 | `compile(&Node)` | The program of a tree | Proved |
 | `pike(&[Inst], &[u32])` | The PikeVM on a program | Proved |
+| `pike_with(&[Inst], &[bool], &[u32])` | The same, with the classes to search by halves given | Proved |
+| `sorted_classes(&[Inst])` | Which classes have their ranges in order, for `pike_with` | Proved |
 | `Regex::new(&str)` | Parses and compiles a pattern | Never panics; the rest tested |
 | `Regex::is_match`, `Regex::find` | As above, on `&str`, with byte offsets | Run `pike`; the offsets tested |
 | `Regex::captures`, `captures_iter`, `find_iter` | Matches with groups, and all of them | Never panic; the rest tested |
@@ -391,29 +414,30 @@ Against the crate's PikeVM, the engine that this one follows, `regex_automata::n
 
 | Search | This crate | Rust | Rust with AVX2 |
 |:--|--:|--:|--:|
-| `[a-z]+ing` | 5.18 | 4.05 | 3.93 |
-| `\b\w+\b` | 38.8 | 7.02 | 7.33 |
-| `[0-9]+` | 2.99 | 2.53 | 2.46 |
-| `(\w+)@(\w+)\.com`, with groups | 11.2 | 4.67 | 5.00 |
-| `(?i)fox\|dog` | 5.16 | 4.10 | 4.40 |
-| `Sherlock\|Holmes`, no match | 3.32 | 2.28 | 2.32 |
-| compile a pattern with `\d{4}`, `\p{Greek}` and `\w` | 0.032 | 0.61 | 0.62 |
+| `[a-z]+ing` | 3.71 | 2.68 | 2.65 |
+| `\b\w+\b` | 7.56 | 4.88 | 4.88 |
+| `[0-9]+` | 1.92 | 1.65 | 1.59 |
+| `(\w+)@(\w+)\.com`, with groups | 4.96 | 3.69 | 3.57 |
+| `(?i)fox\|dog` | 3.52 | 2.70 | 2.70 |
+| `Sherlock\|Holmes`, no match | 2.36 | 1.40 | 1.36 |
+| compile a pattern with `\d{4}`, `\p{Greek}` and `\w` | 0.024 | 0.389 | 0.389 |
 
 Against `regex::Regex`, which picks a faster engine where it can:
 
 | Search | This crate | Rust | Rust with AVX2 |
 |:--|--:|--:|--:|
-| `[a-z]+ing` | 5.18 | 0.41 | 0.41 |
-| `\b\w+\b` | 38.8 | 4.75 | 4.65 |
-| `[0-9]+` | 2.99 | 0.059 | 0.059 |
-| `(\w+)@(\w+)\.com`, with groups | 11.2 | 0.031 | 0.030 |
-| `(?i)fox\|dog` | 5.16 | 0.107 | 0.104 |
-| `Sherlock\|Holmes`, no match | 3.32 | 0.013 | 0.011 |
-| compile the same pattern | 0.032 | 1.14 | 1.14 |
+| `[a-z]+ing` | 3.71 | 0.298 | 0.298 |
+| `\b\w+\b` | 7.56 | 2.55 | 2.58 |
+| `[0-9]+` | 1.92 | 0.038 | 0.038 |
+| `(\w+)@(\w+)\.com`, with groups | 4.96 | 0.019 | 0.019 |
+| `(?i)fox\|dog` | 3.52 | 0.063 | 0.063 |
+| `Sherlock\|Holmes`, no match | 2.36 | 0.005 | 0.005 |
+| compile the same pattern | 0.024 | 0.734 | 0.730 |
 
-Measured on an Intel Xeon at 2.2 GHz that other programs used too. Each number is the least of 15 runs. `\w` is slow
-here because a class is a list of ranges that is read from the start, and `\w` has 796 of them; the crate compiles a
-class into a small automaton over bytes. Compiling is fast here for the same reason.
+Measured on an Intel Xeon at 2.2 GHz, with the three programs taking turns. Each number is the least of 15 runs. A
+class is a list of ranges, and `\w` has 796 of them; when its ranges are in order, as the parser makes every class,
+the PikeVM searches it by halves, in about ten steps. The crate compiles a class into a small automaton over
+bytes instead, which is why compiling is faster here.
 
 `cargo run --release --manifest-path bench/rust/Cargo.toml --bin meta` (or `--bin pikevm`) and `bazel run //bench`
 time the same source, [`bench/src/times.rs`](bench/src/times.rs).
@@ -435,14 +459,13 @@ tree, so a program that builds its tree itself, as [`example`](example) does, ne
 
 ### Is the match the same as the crate's?
 
-In every test, yes, groups included. The proofs say that it is a match, that it starts as far left as any match, and
-that a pattern that matches somewhere is found. Which end the PikeVM prefers among the matches at that start is not
-proved yet.
+In every test, yes, groups included. The proofs say that it is a match, that it starts as far left as any match, that
+a pattern that matches somewhere is found, and that its end is the leftmost-first one. The groups are not proved yet.
 
 ### Can a pattern make it slow?
 
 Not more than in proportion to the text: the PikeVM adds at most (length + 1) × (size + 3) threads, and that is proved.
-A large class such as `\w` makes each step slower, by the number of its ranges.
+A large class such as `\w` makes each step a little slower, since its ranges are searched by halves.
 
 ### Do I have to read the proofs?
 

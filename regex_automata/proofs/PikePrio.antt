@@ -1,0 +1,226 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The PikeVM keeps the order of its lists: each step keeps the leftmost-first match the first of what is left.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use None, Option, Some
+from Rattle.regex_automata.specs use
+    AfterPrio, KPrio, ReadyPrio, ScanPrio, after, eps, in_ranges, later, leaf, leftmost_first, next_at, orelse,
+    starts_from, tag, upto, value, way
+from Rattle.regex_automata.types use Char, Inst, Match
+from Rattle.regex_automata.crate.proofs.Prio use
+    cond_f, cond_t, none_some, orelse_assoc, orelse_none_r, starts_last, starts_more, value_take, way_unfold
+from native.Bool use ltb
+from native.List use get_or, length, take, take_of_length-le
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Small facts
+
+pub some_or : {A : Type 0} (v : Option A) (x : A) → (y : A) × (orelse v (Some x) ≡ Some y)
+some_or None x = (x, refl)
+some_or (Some y) x = (y, refl)
+
+pub orelse_some_cases : {A : Type 0} (a b : Option A) (f : A) → orelse a b ≡ Some f
+    → (a ≡ Some f) ⊎ ((a ≡ None) × (b ≡ Some f))
+orelse_some_cases None b f e = inr (refl, e)
+orelse_some_cases (Some x) b f e = inl e
+
+pub orelse_left : {A : Type 0} (a b : Option A) (f : A) → a ≡ Some f → orelse a b ≡ Some f
+orelse_left a b f e = ap (λ o. orelse o b) e
+
+pub orelse_right : {A : Type 0} (a b : Option A) (f : A) → a ≡ None → b ≡ Some f → orelse a b ≡ Some f
+orelse_right a b f e eb = ap (λ o. orelse o b) e ∙ eb
+
+pub and_false_l : (a b : Bool) → a ≡ false → (a && b) ≡ false
+and_false_l a b e = ap (λ x. x && b) e
+
+pub leaf_char_none : (text : List ℕ) (i : ℕ) (cont : ℕ → Option ℕ) (r : List ℕ) (nx : ℕ)
+    → (ltb i (length text) && in_ranges r (get_or text i 0)) ≡ false → leaf text i cont (Char r nx) ≡ None
+leaf_char_none text i cont r nx c = cond_f (ltb i (length text) && in_ranges r (get_or text i 0)) (cont nx) None c
+
+-- A prefix that gives something: the whole list gives the same.
+pub value_prefix : (prog : List Inst) (text : List ℕ) (at : ℕ) (ps ss : List ℕ) (j : ℕ) (f : ℕ × ℕ)
+    → value prog text at (take j ps) (take j ss) ≡ Some f → value prog text at ps ss ≡ Some f
+value_prefix prog text at ps ss zero f e = absurd (none_some f e)
+value_prefix prog text at [] ss (suc j) f e = absurd (none_some f e)
+value_prefix prog text at (x ∷ ps) [] (suc j) f e = absurd (none_some f e)
+value_prefix prog text at (x ∷ ps) (y ∷ ss) (suc j) f e =
+    let hd = tag y (leaf text at (next_at prog text at) (get_or prog x Match)) in
+    elim (orelse_some_cases hd (value prog text at (take j ps) (take j ss)) f e) [
+      | inl h ↦ orelse_left hd (value prog text at ps ss) f h
+      | inr h ↦ orelse_right hd (value prog text at ps ss) f h.0 (value_prefix prog text at ps ss j f h.1)
+    ]
+
+pub value_empty : (prog : List Inst) (text : List ℕ) (at : ℕ) (ps ss : List ℕ) → length ps ≡ 0 → value prog text at ps ss ≡ None
+value_empty prog text at [] ss e = refl
+value_empty prog text at (x ∷ ps) ss e = absurd omega
+
+pub after_later : (prog : List Inst) (text : List ℕ) (found : Option (ℕ × ℕ)) (at : ℕ) → at < length text
+    → after prog text found at ≡ later prog text found (at + 1)
+after_later prog text None at lt =
+    let t : ltb at (length text) ≡ true = grind in
+    let e : suc at ≡ at + 1 = omega in
+    cond_t (ltb at (length text)) (starts_from (length text - suc at) prog text (suc at)) None t
+      ∙ ap (λ i. starts_from (length text - i) prog text i) e
+after_later prog text (Some f) at lt = refl
+
+pub after_end : (prog : List Inst) (text : List ℕ) (found : Option (ℕ × ℕ)) (at : ℕ) → at ≡ length text
+    → after prog text found at ≡ found
+after_end prog text None at e =
+    let t : ltb at (length text) ≡ false = grind in
+    cond_f (ltb at (length text)) (starts_from (length text - suc at) prog text (suc at)) None t
+after_end prog text (Some f) at e = refl
+
+-- The start `at` and those after it.
+pub starts_head : (prog : List Inst) (text : List ℕ) (at : ℕ) → at ≤ length text
+    → starts_from (length text - at) prog text at
+      ≡ orelse (tag at (eps (length prog) prog text at (next_at prog text at) 0 (upto (length prog)))) (after prog text None at)
+starts_head prog text at le =
+    let w = ap (tag at) (way_unfold prog text at 0 le) in
+    let cases : (at < length text) ⊎ (length text ≤ at) = omega in
+    elim cases [
+      | inl lt ↦
+        let t : ltb at (length text) ≡ true = grind in
+        starts_more prog text at lt
+          ∙ ap (λ o. orelse o (starts_from (length text - suc at) prog text (suc at))) w
+          ∙ ap (λ o. orelse (tag at (eps (length prog) prog text at (next_at prog text at) 0 (upto (length prog)))) o)
+              (sym (cond_t (ltb at (length text)) (starts_from (length text - suc at) prog text (suc at)) None t))
+      | inr ge ↦
+        let t : ltb at (length text) ≡ false = grind in
+        starts_last prog text at ge ∙ w
+          ∙ sym (orelse_none_r (tag at (eps (length prog) prog text at (next_at prog text at) 0 (upto (length prog)))))
+          ∙ ap (λ o. orelse (tag at (eps (length prog) prog text at (next_at prog text at) 0 (upto (length prog)))) o)
+              (sym (cond_f (ltb at (length text)) (starts_from (length text - suc at) prog text (suc at)) None t))
+    ]
+
+-- ---- The steps of the scan
+
+pub prio_scan_init : (prog : List Inst) (text : List ℕ) → ScanPrio prog text 0 [] [] None
+prio_scan_init prog text =
+    let e : length text ≡ length text - 0 = omega in
+    ap (λ m. starts_from m prog text 0) e
+
+pub prio_ready_add : (prog : List Inst) (text : List ℕ) (at : ℕ) (cur cur_s cur' cur_s' : List ℕ) → at ≤ length text
+    → ScanPrio prog text at cur cur_s None
+    → value prog text at cur' cur_s'
+      ≡ orelse (value prog text at cur cur_s) (tag at (eps (length prog) prog text at (next_at prog text at) 0 (upto (length prog))))
+    → ReadyPrio prog text at cur' cur_s' None
+prio_ready_add prog text at cur cur_s cur' cur_s' le h a =
+    let x = tag at (eps (length prog) prog text at (next_at prog text at) 0 (upto (length prog))) in
+    h ∙ ap (λ o. orelse (value prog text at cur cur_s) o) (starts_head prog text at le)
+      ∙ sym (orelse_assoc (value prog text at cur cur_s) x (after prog text None at))
+      ∙ ap (λ o. orelse o (after prog text None at)) (sym a)
+
+pub prio_ready_skip : (prog : List Inst) (text : List ℕ) (at : ℕ) (cur cur_s : List ℕ) (f : ℕ × ℕ)
+    → ScanPrio prog text at cur cur_s (Some f) → ReadyPrio prog text at cur cur_s (Some f)
+prio_ready_skip prog text at cur cur_s f h = h
+
+pub prio_k_init : (prog : List Inst) (text : List ℕ) (at : ℕ) (cur cur_s : List ℕ) (found : Option (ℕ × ℕ))
+    → ReadyPrio prog text at cur cur_s found → KPrio prog text at 0 cur cur_s [] [] found
+prio_k_init prog text at cur cur_s found h = (h, refl, λ ge. refl)
+
+-- A thread that gives nothing.
+pub prio_k_same : (prog : List Inst) (text : List ℕ) (at k : ℕ) (cur cur_s nxt nxt_s : List ℕ) (found : Option (ℕ × ℕ))
+    → KPrio prog text at k cur cur_s nxt nxt_s found → k < length cur → length cur_s ≡ length cur
+    → leaf text at (next_at prog text at) (get_or prog (get_or cur k 0) Match) ≡ None
+    → KPrio prog text at (k + 1) cur cur_s nxt nxt_s found
+prio_k_same prog text at k cur cur_s nxt nxt_s found h lk l e =
+    let vk = value prog text at (take k cur) (take k cur_s) in
+    let ek : k + 1 ≡ suc k = omega in
+    (h.0,
+     ap (λ j. value prog text at (take j cur) (take j cur_s)) ek
+       ∙ value_take prog text at cur cur_s k l lk
+       ∙ ap (λ o. orelse vk (tag (get_or cur_s k 0) o)) e
+       ∙ orelse_none_r vk ∙ h.1,
+     h.2)
+
+-- A thread that reads its character: its way goes on in the next list.
+pub prio_k_add : (prog : List Inst) (text : List ℕ) (at k : ℕ) (cur cur_s nxt nxt_s nxt' nxt_s' : List ℕ)
+    (found : Option (ℕ × ℕ)) (r : List ℕ) (nx sv : ℕ)
+    → KPrio prog text at k cur cur_s nxt nxt_s found → k < length cur → length cur_s ≡ length cur
+    → get_or prog (get_or cur k 0) Match ≡ Char r nx → at < length text → in_ranges r (get_or text at 0) ≡ true
+    → get_or cur_s k 0 ≡ sv
+    → value prog text (at + 1) nxt' nxt_s'
+      ≡ orelse (value prog text (at + 1) nxt nxt_s)
+          (tag sv (eps (length prog) prog text (at + 1) (next_at prog text (at + 1)) nx (upto (length prog))))
+    → KPrio prog text at (k + 1) cur cur_s nxt' nxt_s' found
+prio_k_add prog text at k cur cur_s nxt nxt_s nxt' nxt_s' found r nx sv h lk l ec lt hit ev a0 =
+    let s = get_or cur_s k 0 in
+    let a = subst (λ v. value prog text (at + 1) nxt' nxt_s'
+        ≡ orelse (value prog text (at + 1) nxt nxt_s)
+            (tag v (eps (length prog) prog text (at + 1) (next_at prog text (at + 1)) nx (upto (length prog))))) (sym ev) a0 in
+    let vk = value prog text at (take k cur) (take k cur_s) in
+    let ek : k + 1 ≡ suc k = omega in
+    let ea : at + 1 ≡ suc at = omega in
+    let a' : value prog text (suc at) nxt' nxt_s'
+        ≡ orelse (value prog text (suc at) nxt nxt_s)
+            (tag s (eps (length prog) prog text (suc at) (next_at prog text (suc at)) nx (upto (length prog)))) =
+      subst (λ i. value prog text i nxt' nxt_s'
+          ≡ orelse (value prog text i nxt nxt_s)
+              (tag s (eps (length prog) prog text i (next_at prog text i) nx (upto (length prog))))) ea a in
+    let c : (ltb at (length text) && in_ranges r (get_or text at 0)) ≡ true = rw (hit) grind in
+    let lf : leaf text at (next_at prog text at) (get_or prog (get_or cur k 0) Match)
+        ≡ eps (length prog) prog text (suc at) (next_at prog text (suc at)) nx (upto (length prog)) =
+      ap (leaf text at (next_at prog text at)) ec
+        ∙ cond_t (ltb at (length text) && in_ranges r (get_or text at 0)) (next_at prog text at nx) None c
+        ∙ way_unfold prog text (suc at) nx (omega (lt)) in
+    (h.0,
+     ap (λ j. value prog text at (take j cur) (take j cur_s)) ek
+       ∙ value_take prog text at cur cur_s k l lk
+       ∙ ap (λ o. orelse vk (tag s o)) lf
+       ∙ ap (λ v. orelse v (tag s (eps (length prog) prog text (suc at) (next_at prog text (suc at)) nx (upto (length prog))))) h.1
+       ∙ sym a',
+     λ ge. absurd omega)
+
+-- A thread at its end: no later thread counts.
+pub prio_k_match : (prog : List Inst) (text : List ℕ) (at k : ℕ) (cur cur_s nxt nxt_s : List ℕ) (found : Option (ℕ × ℕ))
+    → KPrio prog text at k cur cur_s nxt nxt_s found → k < length cur → length cur_s ≡ length cur
+    → get_or prog (get_or cur k 0) Match ≡ Match
+    → AfterPrio prog text at nxt nxt_s (Some (get_or cur_s k 0, at))
+prio_k_match prog text at k cur cur_s nxt nxt_s found h lk l me =
+    let s = get_or cur_s k 0 in
+    let vk = value prog text at (take k cur) (take k cur_s) in
+    let vn = value prog text (suc at) nxt nxt_s in
+    let y = some_or vn (s, at) in
+    let vt : value prog text at (take (suc k) cur) (take (suc k) cur_s) ≡ Some y.0 =
+      value_take prog text at cur cur_s k l lk
+        ∙ ap (λ o. orelse vk (tag s (leaf text at (next_at prog text at) o))) me
+        ∙ ap (λ v. orelse v (Some (s, at))) h.1 ∙ y.1 in
+    let vp = value_prefix prog text at cur cur_s (suc k) y.0 vt in
+    (h.0 ∙ ap (λ v. orelse v (after prog text found at)) vp ∙ sym y.1, h.2)
+
+-- All threads stepped.
+pub prio_k_end : (prog : List Inst) (text : List ℕ) (at k : ℕ) (cur cur_s nxt nxt_s : List ℕ) (found : Option (ℕ × ℕ))
+    → KPrio prog text at k cur cur_s nxt nxt_s found → length cur ≤ k → length cur_s ≡ length cur
+    → AfterPrio prog text at nxt nxt_s found
+prio_k_end prog text at k cur cur_s nxt nxt_s found h le l =
+    let t1 : take k cur ≡ cur = take_of_length-le cur le in
+    let t2 : take k cur_s ≡ cur_s = take_of_length-le cur_s (omega (l, le)) in
+    let v : value prog text at cur cur_s ≡ value prog text (suc at) nxt nxt_s =
+      ap (λ c. value prog text at c cur_s) (sym t1) ∙ ap (λ c. value prog text at (take k cur) c) (sym t2) ∙ h.1 in
+    (h.0 ∙ ap (λ o. orelse o (after prog text found at)) v, h.2)
+
+pub prio_next : (prog : List Inst) (text : List ℕ) (at : ℕ) (nxt nxt_s : List ℕ) (found : Option (ℕ × ℕ))
+    → AfterPrio prog text at nxt nxt_s found → at < length text → ScanPrio prog text (at + 1) nxt nxt_s found
+prio_next prog text at nxt nxt_s found h lt =
+    let ea : suc at ≡ at + 1 = omega in
+    h.0 ∙ ap (λ i. orelse (value prog text i nxt nxt_s) (after prog text found at)) ea
+      ∙ ap (λ o. orelse (value prog text (at + 1) nxt nxt_s) o) (after_later prog text found at lt)
+
+-- ---- The ends of the scan
+
+pub prio_final_empty : (prog : List Inst) (text : List ℕ) (at : ℕ) (cur cur_s : List ℕ) (f : ℕ × ℕ)
+    → ReadyPrio prog text at cur cur_s (Some f) → length cur ≡ 0 → Some f ≡ leftmost_first prog text
+prio_final_empty prog text at cur cur_s f h e =
+    sym (h ∙ ap (λ o. orelse o (Some f)) (value_empty prog text at cur cur_s e))
+
+pub prio_final_end : (prog : List Inst) (text : List ℕ) (at : ℕ) (nxt nxt_s : List ℕ) (found : Option (ℕ × ℕ))
+    → AfterPrio prog text at nxt nxt_s found → at ≡ length text → found ≡ leftmost_first prog text
+prio_final_end prog text at nxt nxt_s found h e =
+    let en : nxt ≡ [] = h.1 (omega (e)) in
+    sym (h.0 ∙ ap (λ c. orelse (value prog text (suc at) c nxt_s) (after prog text found at)) en
+      ∙ after_end prog text found at e)

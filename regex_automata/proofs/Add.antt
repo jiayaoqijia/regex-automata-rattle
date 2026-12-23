@@ -9,14 +9,16 @@ mod Add ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use None, Option, Some, ⊤
 from Rattle.regex_automata.specs use
-    AddInv, AtMost, Below, ClosedOr, Extends, Follows, Has, In, Marked, MarksBelow, Reached, Sorted, Succs, Walk, cost, holds,
+    AddInv, AddPrio, AtMost, Below, ClosedOr, Extends, Follows, Has, In, Marked, MarksBelow, Reached, Sorted, Succs, Walk, cost, holds,
     unset
 from Rattle.regex_automata.crate.proofs.Sizes use elem_get, false_true
 from Rattle.regex_automata.crate.needs use
-    add-loop-stack-preserved-2-goal, add-loop-stack-preserved-3-goal, add-loop-stack-preserved-goal
+    add-loop-stack-init-goal, add-loop-stack-preserved-2-goal, add-loop-stack-preserved-3-goal, add-loop-stack-preserved-goal
 from Rattle.regex_automata.crate.proofs.Lists use
     atmost_push, below_push, below_set, extends_push, get_new, get_old, has_app, has_last, in_app_l, in_app_r, in_last,
     len_snoc, marked_push, pop_split, reached_push, snoc_cases, sorted_push, unset_set, walk_follow
+from Rattle.regex_automata.crate.proofs.AddPrio use
+    Core, StepEq, core_char, core_check, core_check_no, core_match, core_save, core_split, from_core, prio_init, prio_new, prio_skip
 from Rattle.regex_automata.types use Char, Check, Inst, Match, Save, Split
 from native.List use get_elem?, get_or, get_or-eq_default, length, length-append, length-set, set, take
 from std.Bool use Bool, false, true
@@ -213,33 +215,62 @@ pub pop_skip :
     (prog : List Inst) (text : List ℕ) (at pc start : ℕ) (marks0 pcs0 starts0 : List ℕ) (steps0 : ℕ)
       (marks pcs starts stack rest : List ℕ) (p steps : ℕ)
     → AddInv prog text at pc start marks0 pcs0 starts0 steps0 marks pcs starts stack steps
+      × AddPrio prog text at pc start pcs0 starts0 marks pcs starts stack
     → get_elem? stack (length stack - 1) ≡ Some p → rest ≡ take (length stack - 1) stack
     → (length prog ≤ p) ⊎ (get_or marks p 0 ≡ suc at)
     → AddInv prog text at pc start marks0 pcs0 starts0 steps0 marks pcs starts rest steps
-pop_skip prog text at pc start marks0 pcs0 starts0 steps0 marks pcs starts stack rest p steps h e er c =
+      × AddPrio prog text at pc start pcs0 starts0 marks pcs starts rest
+pop_skip prog text at pc start marks0 pcs0 starts0 steps0 marks pcs starts stack rest p steps hh e er c =
     let split : stack ≡ rest ++ [ p ] = pop_split stack p e ∙ ap (λ r. r ++ [ p ]) (sym er) in
-    let h' = subst (λ s. AddInv prog text at pc start marks0 pcs0 starts0 steps0 marks pcs starts s steps) split h in
-    add_skip prog text at pc start marks0 pcs0 starts0 steps0 marks pcs starts rest p steps h'
+    let h' = subst (λ s. AddInv prog text at pc start marks0 pcs0 starts0 steps0 marks pcs starts s steps) split hh.0 in
+    let g' = subst (λ s. AddPrio prog text at pc start pcs0 starts0 marks pcs starts s) split hh.1 in
+    (add_skip prog text at pc start marks0 pcs0 starts0 steps0 marks pcs starts rest p steps h'
       (elim c [
         | inl ge ↦ inl ge
         | inr m ↦ inr (marked_has marks pcs starts p (suc at) start h'.2 h'.6 h'.1 m omega)
-      ])
+      ]),
+     prio_skip prog text at pc start pcs0 starts0 marks pcs starts rest p g' h'.2 h'.1 h'.0 c)
 
 pub pop_new :
     (prog : List Inst) (text : List ℕ) (at pc start : ℕ) (marks0 pcs0 starts0 : List ℕ) (steps0 : ℕ)
       (marks pcs starts stack rest ys marks' pcs' starts' stack' : List ℕ) (p steps steps' : ℕ)
     → AddInv prog text at pc start marks0 pcs0 starts0 steps0 marks pcs starts stack steps
+      × AddPrio prog text at pc start pcs0 starts0 marks pcs starts stack
     → get_elem? stack (length stack - 1) ≡ Some p → rest ≡ take (length stack - 1) stack
     → p < length prog → get_or marks p 0 ≢ suc at → Succs text (get_or prog p Match) at ys → steps' ≤ steps + 1
+    → StepEq prog text at start p ys
     → marks' ≡ set marks p (suc at) → pcs' ≡ pcs ++ [ p ] → starts' ≡ starts ++ [ start ] → stack' ≡ rest ++ ys
     → AddInv prog text at pc start marks0 pcs0 starts0 steps0 marks' pcs' starts' stack' steps'
+      × AddPrio prog text at pc start pcs0 starts0 marks' pcs' starts' stack'
 pop_new prog text at pc start marks0 pcs0 starts0 steps0 marks pcs starts stack rest ys marks' pcs' starts' stack' p steps
-    steps' h e er lp ne s st em ep es est =
+    steps' hh e er lp ne s st se em ep es est =
     let split : stack ≡ rest ++ [ p ] = pop_split stack p e ∙ ap (λ r. r ++ [ p ]) (sym er) in
-    let h' = subst (λ s. AddInv prog text at pc start marks0 pcs0 starts0 steps0 marks pcs starts s steps) split h in
-    rw (em, ep, es, est) (add_new prog text at pc start marks0 pcs0 starts0 steps0 marks pcs starts rest ys p steps steps' h' lp ne s st)
+    let h' = subst (λ s. AddInv prog text at pc start marks0 pcs0 starts0 steps0 marks pcs starts s steps) split hh.0 in
+    let g' = subst (λ s. AddPrio prog text at pc start pcs0 starts0 marks pcs starts s) split hh.1 in
+    rw (em, ep, es, est)
+      (add_new prog text at pc start marks0 pcs0 starts0 steps0 marks pcs starts rest ys p steps steps' h' lp ne s st,
+       prio_new prog text at pc start pcs0 starts0 marks pcs starts rest ys p g' h'.1 h'.0 lp ne s se)
 
 -- ---- The goals of `add`
+
+-- The start: the stack holds `pc`.
+pub add-loop-stack-init {𝓁} : add-loop-stack-init-goal {𝓁}
+add-loop-stack-init known =
+    let prog = known.args.prog.now in
+    let text = known.args.text.now in
+    let at = known.args.at in
+    let pc = known.args.pc in
+    let start = known.args.start in
+    let l = known.requires.list in
+    let lo = l.0 in
+    let st : known.borrow-push.new ≡ pc ∷ [] = known.push.ensures.value ∙ ap (λ s. s ++ [ pc ]) known.requires.empty in
+    rw (st)
+      ((lo.0, lo.1, lo.2, lo.3, (λ x lx y ly f. inl (lo.4 x lx y ly f)), lo.5, l.1, lo.6, lo.7,
+        (λ z lz.
+          let ze : z ≡ 0 = omega in
+          subst (λ i. (w : List Bool) × Walk prog text 0 start w (get_or (pc ∷ []) i 0) at) (sym ze) known.requires.way),
+        (omega, λ z lz. refl), (omega, λ z lz. refl), (λ lp. inr (0, omega, refl)), omega),
+       prio_init prog text at pc start known.args.marks.old known.args.pcs.old known.args.starts.old lo.0 lo.2 lo.4)
 
 -- A point out of the program.
 pub add-loop-stack-preserved {𝓁} : add-loop-stack-preserved-goal {𝓁}
@@ -285,19 +316,25 @@ add-loop-stack-preserved-3 known =
         ∙ ap (λ k. set known.loop-stack.marks p k) omega in
     let x : get_or prog p Match ≡ known.element-prog.value = elem_inst prog p known.element-prog.value known.element-prog.is in
     let st : known.saturating_add-steps.result ≤ known.loop-stack.steps + 1 = known.saturating_add-steps.ensures.bounds.2 in
-    let go : (ys : List ℕ) → Succs text (get_or prog p Match) at ys → known.match-prog.stack ≡ rest ++ ys → _ =
-      λ ys s est.
+    let lp2 : p < length prog = lp in
+    let core : (y : Inst) → (ys : List ℕ) → get_or prog p Match ≡ y → Core prog text at known.args.start p y ys
+        → StepEq prog text at known.args.start p ys =
+      λ y ys ey c. from_core prog text at known.args.start p y ys lp2 ey c in
+    let go : (ys : List ℕ) → Succs text (get_or prog p Match) at ys → StepEq prog text at known.args.start p ys
+        → known.match-prog.stack ≡ rest ++ ys → _ =
+      λ ys s se est.
         pop_new prog text at known.args.pc known.args.start
           known.args.marks.old known.args.pcs.old known.args.starts.old known.args.steps.old
           known.loop-stack.marks known.loop-stack.pcs known.loop-stack.starts known.loop-stack.stack rest ys
           known.borrow-deref_mut.new known.borrow-push-in-Some.new known.borrow-push-in-Some-2.new known.match-prog.stack
           p known.loop-stack.steps known.saturating_add-steps.result known.loop-stack.invariant e known.pop.ensures.rest
-          lp ne s st marks' known.push-in-Some.ensures.value known.push-in-Some-2.ensures.value est in
+          lp ne s st se marks' known.push-in-Some.ensures.value known.push-in-Some-2.ensures.value est in
     elim known.match-prog.branch [
       | inl way ↦
         let a = way.in-Split.field-0 in
         let b = way.in-Split.field-1 in
         go (b ∷ a ∷ []) (subst (λ i. Succs text i at (b ∷ a ∷ [])) (sym (x ∙ way.in-Split.is)) (succs_split text a b at))
+          (core (Split a b) (b ∷ a ∷ []) (x ∙ way.in-Split.is) (core_split prog text at known.args.start p a b))
           (way.stack-is ∙ way.push-in-Split-2.ensures.value ∙ ap (λ s. s ++ [ a ]) way.push-in-Split.ensures.value
             ∙ append_assoc rest [ b ] [ a ])
       | inr (inl way) ↦
@@ -308,15 +345,21 @@ add-loop-stack-preserved-3 known =
           | inl hw ↦
             go (nx ∷ []) (subst (λ i. Succs text i at (nx ∷ [])) (sym xe)
                 (succs_check text kind nx at (sym way.holds.ensures.value ∙ hw.if-holds.is)))
+              (core (Check kind nx) (nx ∷ []) xe
+                (core_check prog text at known.args.start p kind nx (sym way.holds.ensures.value ∙ hw.if-holds.is)))
               (way.stack-is ∙ hw.stack-is ∙ hw.push-then-holds.ensures.value)
           | inr hw ↦
             go [] (subst (λ i. Succs text i at []) (sym xe)
                 (succs_check_no text kind nx at (sym way.holds.ensures.value ∙ hw.if-holds.is)))
+              (core (Check kind nx) [] xe
+                (core_check_no prog text at known.args.start p kind nx (sym way.holds.ensures.value ∙ hw.if-holds.is)))
               (way.stack-is ∙ hw.stack-is ∙ sym (append-nil rest))
         ]
       | inr (inr (inl way)) ↦
         go (way.in-Save.field-1 ∷ []) (subst (λ i. Succs text i at (way.in-Save.field-1 ∷ [])) (sym (x ∙ way.in-Save.is))
             (succs_save text way.in-Save.field-0 way.in-Save.field-1 at))
+          (core (Save way.in-Save.field-0 way.in-Save.field-1) (way.in-Save.field-1 ∷ []) (x ∙ way.in-Save.is)
+            (core_save prog text at known.args.start p way.in-Save.field-0 way.in-Save.field-1))
           (way.stack-is ∙ way.push-in-Save.ensures.value)
       | inr (inr (inr way)) ↦
         let c : (get_or prog p Match ≡ Match) ⊎ ((r : List ℕ) × (nx : ℕ) × (get_or prog p Match ≡ Char r nx)) =
@@ -324,5 +367,10 @@ add-loop-stack-preserved-3 known =
             | inl ch ↦ inr (ch.field-0, ch.field-1, x ∙ ch.is)
             | inr m ↦ inl (x ∙ m.is)
           ] in
-        go [] (succs_rest text (get_or prog p Match) at c) (way.stack-is ∙ sym (append-nil rest))
+        let cr : StepEq prog text at known.args.start p [] =
+          elim c [
+            | inl m ↦ core Match [] m (core_match prog text at known.args.start p)
+            | inr ch ↦ core (Char ch.0 ch.1) [] ch.2 (core_char prog text at known.args.start p ch.0 ch.1)
+          ] in
+        go [] (succs_rest text (get_or prog p Match) at c) cr (way.stack-is ∙ sym (append-nil rest))
     ]

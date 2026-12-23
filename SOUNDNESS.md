@@ -10,8 +10,9 @@ has the details.
 **What a pattern matches is defined on its tree**, by rules: `Matches n text i j` in
 [`regex_automata/specs/Lib.antt`](regex_automata/specs/Lib.antt) says that the characters from position `i` to `j` of
 the text match the node `n`. A class matches one character in its ranges, an assertion such as `\b` an empty span where
-it holds, a sequence spans that follow each other, a repetition `{n,m}` from n to m spans in a row. It says nothing yet
-of which match is preferred.
+it holds, a sequence spans that follow each other, a repetition `{n,m}` from n to m spans in a row. Which match is
+preferred is defined on the graph, by `leftmost_first` in the same file: the first start with a way to the end, and the
+end of the first way from it, the ways tried depth first in the order of preference.
 
 **The compiler builds the crate's graph.** `compile` gives exactly `program n`, a definition by clauses that follows
 regex-automata's Thompson compiler, or `None` exactly when the pattern would have more than 500,000 points.
@@ -23,7 +24,11 @@ show that a walk through the program from its start to its end reads `i..j` exac
 - a span that it gives matches the pattern, and lies in the text;
 - no match starts earlier;
 - if it finds none, no span of the text matches;
+- the match is `first_match pattern text`, the leftmost-first one;
 - it adds at most (length of the text + 1) × (size of the pattern + 3) threads, so its work is linear in the text.
+
+`in_sorted`, the search by halves that the PikeVM uses for a class whose ranges are in order, is proved to give what
+`in_ranges` gives, and `sorted_classes` to mark only such classes.
 
 `is_match_chars` is true exactly if some span of the text matches. Both give `None` exactly if `compile` does. The
 contracts are in [`regex_automata/src/lib.rt`](regex_automata/src/lib.rt).
@@ -44,9 +49,9 @@ contracts are in [`regex_automata/src/lib.rt`](regex_automata/src/lib.rt).
 | Question | What there is instead |
 |:--|:--|
 | Does the parser read a pattern as regex-syntax does? | Only tested: the same result as the crate, or the same refusal, in every comparison |
-| Is the match that is found the one of leftmost-first, and are its groups right? | Only tested. The proofs say where a match starts, and that it is a match; which end the PikeVM prefers, and the groups that `captures` gives, are compared with the crate |
+| Are the groups of a match right? | Only tested. The proofs say which match is found; the groups that `captures` gives are compared with the crate |
 | Are `find_iter` and `captures_iter` right? | Only tested, with the crate's rule for an empty match right after another |
-| Do `Regex::find` and `Regex::is_match` keep the promises of `find_chars`? | They run the same proved `pike` on the program that `compile` gave, and turn positions of characters into byte offsets. That step is tested, not proved |
+| Do `Regex::find` and `Regex::is_match` keep the promises of `find_chars`? | They run the same proved `pike_with` on the program that `compile` gave, with the classes that `sorted_classes` marked, and turn positions of characters into byte offsets. That step is tested, not proved |
 | Does every call end? | Not proved. The PikeVM's own work is bounded, as above |
 | Is it fast? | [Benchmarks](README.md#benchmarks), and nothing is proved |
 | Can a program run out of memory or stack? | Nothing. Either one ends the program, and the theorem allows that. The parser goes 250 groups deep at most |

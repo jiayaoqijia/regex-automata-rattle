@@ -371,6 +371,76 @@ fn in_ranges(ranges: &[u32], c: u32) -> bool
     false
 }
 
+/// Whether the ranges are in order, as `specs.sorted` says.
+fn is_sorted(ranges: &[u32]) -> bool
+    ensures { result ≡ specs.sorted ranges.now }
+{
+    let mut k: usize = 0;
+    while k + 1 < ranges.len() {
+        if ranges[k + 1] < ranges[k] {
+            return false;
+        }
+        if k + 2 < ranges.len() {
+            if ranges[k + 2] <= ranges[k + 1] {
+                return false;
+            }
+        }
+        k += 2;
+    }
+    k == ranges.len()
+}
+
+/// Whether `c` is in one of the ranges, for ranges in order: halves them, in at most about log2 of their number steps.
+fn in_sorted(ranges: &[u32], c: u32) -> bool
+    requires { specs.sorted ranges.now ≡ true }
+    ensures { result ≡ specs.in_ranges ranges.now c }
+{
+    let mut a: usize = 0;
+    let mut b: usize = ranges.len() / 2;
+    while a < b {
+        let mid = a + (b - a) / 2;
+        let lo = ranges[2 * mid];
+        let hi = ranges[2 * mid + 1];
+        if c < lo {
+            b = mid;
+        } else if hi < c {
+            a = mid + 1;
+        } else {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `c` is in one of the ranges: by halving if `fast` says that they are in order, else one after the other.
+fn member(fast: bool, ranges: &[u32], c: u32) -> bool
+    requires { fast ≡ true → specs.sorted ranges.now ≡ true }
+    ensures { result ≡ specs.in_ranges ranges.now c }
+{
+    if fast {
+        in_sorted(ranges, c)
+    } else {
+        in_ranges(ranges, c)
+    }
+}
+
+/// For each point of the program, whether it reads a character from ranges in order.
+pub fn sorted_classes(prog: &[Inst]) -> Vec<bool>
+    ensures { specs.Flags prog.now result }
+{
+    let mut flags: Vec<bool> = Vec::new();
+    let mut p: usize = 0;
+    while p < prog.len() {
+        let f = match &prog[p] {
+            Inst::Char(ranges, _) => is_sorted(ranges),
+            _ => false,
+        };
+        flags.push(f);
+        p += 1;
+    }
+    flags
+}
+
 fn is_ascii_word(c: u32) -> bool
     ensures { result ≡ specs.is_ascii_word c }
 {
@@ -380,7 +450,7 @@ fn is_ascii_word(c: u32) -> bool
 fn is_word(c: u32) -> bool
     ensures { result ≡ specs.is_word c }
 {
-    in_ranges(&tables::WORD, c)
+    in_sorted(&tables::WORD, c)
 }
 
 /// Whether the character, if there is one, has the property.
@@ -455,6 +525,12 @@ fn add(
     ensures kept { specs.Extends pcs.old pcs.new × specs.Extends starts.old starts.new }
     ensures added { pc < length prog.now → specs.Has pcs.new starts.new pc start }
     ensures counted { steps.new + specs.cost marks.new at ≤ steps.old + specs.cost marks.old at }
+    ensures first {
+        specs.value prog.now text.now at pcs.new starts.new
+          ≡ specs.orelse (specs.value prog.now text.now at pcs.old starts.old)
+              (specs.tag start (specs.eps (length prog.now) prog.now text.now at (specs.next_at prog.now text.now at) pc
+                (specs.upto (length prog.now))))
+    }
 {
     stack.push(pc);
     while let Some(p) = stack.pop() {
@@ -484,7 +560,8 @@ fn add(
 
 /// The leftmost-first match of the program in `text`, as positions of characters, and how many threads the search
 /// added to its lists.
-pub fn pike(prog: &[Inst], text: &[u32]) -> (Option<(usize, usize)>, usize)
+pub fn pike_with(prog: &[Inst], sorted: &[bool], text: &[u32]) -> (Option<(usize, usize)>, usize)
+    requires { specs.Flags prog.now sorted.now }
     ensures reached {
         (t e : ℕ) → result.0 ≡ Some (t, e)
           → (p : ℕ) × (p < length prog.now) × (get_or prog.now p Match ≡ Match)
@@ -500,6 +577,7 @@ pub fn pike(prog: &[Inst], text: &[u32]) -> (Option<(usize, usize)>, usize)
           → (w : List Bool) → specs.Walk prog.now text.now 0 s w p e → ⊥
     }
     ensures steps { result.1 ≤ (length text.now + 1) * length prog.now }
+    ensures ends { result.0 ≡ specs.leftmost_first prog.now text.now }
 {
     let n = prog.len();
     let mut marks: Vec<usize> = vec![0; n];
@@ -529,7 +607,8 @@ pub fn pike(prog: &[Inst], text: &[u32]) -> (Option<(usize, usize)>, usize)
                     break;
                 }
                 Inst::Char(ranges, next) => if at < text.len() {
-                    if in_ranges(ranges, text[at]) {
+                    let fast = if p < sorted.len() { sorted[p] } else { false };
+                    if member(fast, ranges, text[at]) {
                         add(prog, text, at + 1, *next, cur_s[k], &mut marks, &mut nxt, &mut nxt_s, &mut stack, &mut steps);
                     }
                 },
@@ -547,6 +626,30 @@ pub fn pike(prog: &[Inst], text: &[u32]) -> (Option<(usize, usize)>, usize)
         at += 1;
     }
     (found, steps)
+}
+
+/// The leftmost-first match of the program in `text`, as positions of characters, and how many threads the search
+/// added to its lists. It finds which classes are in order first; `pike_with` takes that from the caller.
+pub fn pike(prog: &[Inst], text: &[u32]) -> (Option<(usize, usize)>, usize)
+    ensures reached {
+        (t e : ℕ) → result.0 ≡ Some (t, e)
+          → (p : ℕ) × (p < length prog.now) × (get_or prog.now p Match ≡ Match)
+            × (w : List Bool) × specs.Walk prog.now text.now 0 t w p e
+    }
+    ensures within { (t e : ℕ) → result.0 ≡ Some (t, e) → (t ≤ e) × (e ≤ length text.now) }
+    ensures first {
+        (t e : ℕ) → result.0 ≡ Some (t, e) → (s e2 p : ℕ) → s < t → p < length prog.now → get_or prog.now p Match ≡ Match
+          → (w : List Bool) → specs.Walk prog.now text.now 0 s w p e2 → ⊥
+    }
+    ensures none {
+        result.0 ≡ None → (s e p : ℕ) → s < length text.now + 1 → p < length prog.now → get_or prog.now p Match ≡ Match
+          → (w : List Bool) → specs.Walk prog.now text.now 0 s w p e → ⊥
+    }
+    ensures steps { result.1 ≤ (length text.now + 1) * length prog.now }
+    ensures ends { result.0 ≡ specs.leftmost_first prog.now text.now }
+{
+    let sorted = sorted_classes(prog);
+    pike_with(prog, &sorted, text)
 }
 
 // ---- Searching with a pattern
@@ -570,6 +673,9 @@ pub fn find_chars(pattern: &Node, text: &[u32]) -> Option<(Option<(usize, usize)
     ensures steps {
         (f : Option (ℕ × ℕ)) (steps : ℕ) → result ≡ Some (f, steps)
           → steps ≤ (length text.now + 1) * (specs.size pattern.now + 3)
+    }
+    ensures ends {
+        (f : Option (ℕ × ℕ)) (steps : ℕ) → result ≡ Some (f, steps) → f ≡ specs.first_match pattern.now text.now
     }
 {
     match compile(pattern) {

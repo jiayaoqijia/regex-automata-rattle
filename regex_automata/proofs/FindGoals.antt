@@ -9,10 +9,10 @@ mod FindGoals ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use None, Option, Some, ⊤
 from Rattle.regex_automata.crate.needs use
-    find_chars-returns-clause-first-goal, find_chars-returns-clause-found-goal, find_chars-returns-clause-none-goal,
+    find_chars-returns-clause-ends-goal, find_chars-returns-clause-first-goal, find_chars-returns-clause-found-goal, find_chars-returns-clause-none-goal,
     find_chars-returns-clause-steps-goal
 from Rattle.regex_automata.crate.proofs.Ends use compiled, find_first, find_found, find_none, find_steps
-from Rattle.regex_automata.specs use checked, program
+from Rattle.regex_automata.specs use checked, leftmost_first, program
 from Rattle.regex_automata.types use Inst
 from native.List use length
 from std.List use List
@@ -76,5 +76,17 @@ find_chars-returns-clause-steps known f steps eq =
         subst (λ k. k ≤ (length known.args.text.now + 1) * (_ + 3)) r.1
           (find_steps known.args.pattern.now way.deref.result.now known.args.text.now way.pike.result.1 pe
             way.pike.ensures.steps)
+      | inr way ↦ absurd (none_some (f, steps) (sym way.value-is ∙ eq))
+    ]
+
+pub find_chars-returns-clause-ends {𝓁} : find_chars-returns-clause-ends-goal {𝓁}
+find_chars-returns-clause-ends known f steps eq =
+    elim known.match-compile.branch [
+      | inl way ↦
+        let pe = way.deref.ensures.value
+          ∙ compiled (checked known.args.pattern.now) (program known.args.pattern.now) way.in-Some.field-0
+              (sym way.in-Some.is ∙ known.compile.ensures.value) in
+        let r = fst_of way.pike.result f steps (sym way.value-is ∙ eq) in
+        sym r.0 ∙ way.pike.ensures.ends ∙ ap (λ pr. leftmost_first pr known.args.text.now) pe
       | inr way ↦ absurd (none_some (f, steps) (sym way.value-is ∙ eq))
     ]

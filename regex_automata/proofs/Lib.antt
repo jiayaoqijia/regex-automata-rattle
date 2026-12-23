@@ -8,11 +8,16 @@ pub mod Examples
 pub mod Sizes
 pub mod Entry
 pub mod Ranges
+pub mod Sorted
+pub mod Prio
+pub mod SortedGoals
 pub mod Holds
 pub mod Lists
+pub mod AddPrio
 pub mod Add
 pub mod Walks
 pub mod Pike
+pub mod PikePrio
 pub mod PikeGoals
 pub mod Ends
 pub mod FindGoals

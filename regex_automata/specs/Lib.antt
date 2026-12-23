@@ -19,7 +19,7 @@ from Rattle.core.specs.Text.Utf8 use encode_all
 from Rattle.regex_automata.types use Alt, Cat, Char, Check, Class, Empty, Group, Inst, Look, Match, Node, Repeat, Save, Split
 from Rattle.regex_automata.specs.Data use word_ranges
 from native.Bool use eqb, leb, ltb
-from native.List use drop, get_or, length, replicate, set, take
+from native.List use drop, get_elem?, get_or, length, replicate, set, take
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use ◌⊎◌, ◌≢◌
@@ -196,6 +196,29 @@ abbrev pub in_ranges : List ℕ → ℕ → Bool
 in_ranges [] c = false
 in_ranges (lo ∷ []) c = false
 in_ranges (lo ∷ hi ∷ rest) c = (leb lo c && leb c hi) || in_ranges rest c
+
+-- Ranges in order: each low end at most its high end, and each high end below the next range's low end. For such
+-- ranges a search can halve them.
+abbrev pub above : ℕ → List ℕ → Bool
+above h [] = true
+above h (x ∷ _) = ltb h x
+
+abbrev pub sorted : List ℕ → Bool
+sorted [] = true
+sorted (lo ∷ []) = false
+sorted (lo ∷ hi ∷ rest) = leb lo hi && above hi rest && sorted rest
+
+-- Range `i` of the flat list holds `c`.
+abbrev pub InPair : List ℕ → ℕ → ℕ → Type 0
+InPair rs i c = (get_or rs (2 * i) 0 ≤ c) × (c ≤ get_or rs (suc (2 * i)) 0)
+
+-- The ranges of point `p` are in order, if it reads a character.
+abbrev pub SortedAt : List Inst → ℕ → Type 0
+SortedAt prog p = (r : List ℕ) (nx : ℕ) → get_elem? prog p ≡ Some (Char r nx) → sorted r ≡ true
+
+-- A flag for each point of the program that may be true only where its ranges are in order.
+abbrev pub Flags : List Inst → List Bool → Type 0
+Flags prog fl = (p : ℕ) → get_elem? fl p ≡ Some true → SortedAt prog p
 
 abbrev pub is_ascii_word : ℕ → Bool
 is_ascii_word c = (leb 0x30 c && leb c 0x39) || (leb 0x41 c && leb c 0x5A) || eqb c 0x5F || (leb 0x61 c && leb c 0x7A)
@@ -505,3 +528,139 @@ PikeOk prog text found steps =
       → (w : List Bool) → Walk prog text 0 s w p e → ⊥)
     × (steps ≤ (length text + 1) * length prog)
     × ((t e : ℕ) → found ≡ Some (t, e) → (t ≤ e) × (e ≤ length text))
+
+-- ---- Which match: the first way in order of preference
+--
+-- The end of the first way from point `q` at position `i` to the end of the graph, the ways tried in order of
+-- preference, depth first. `rem` holds the points that the way may still pass at `i`: a way that comes back to a
+-- point at the same position without reading is dropped. `k` counts down as the way passes points at `i`, and is never
+-- less than the length of `rem`; `cont nx` is the end of the first way from point `nx` at the next position.
+
+abbrev pub orelse : {A : Type 0} → Option A → Option A → Option A
+orelse None later = later
+orelse (Some x) later = Some x
+
+abbrev pub tag : ℕ → Option ℕ → Option (ℕ × ℕ)
+tag s None = None
+tag s (Some e) = Some (s, e)
+
+abbrev pub upto : ℕ → List ℕ
+upto zero = []
+upto (suc n) = n ∷ upto n
+
+abbrev pub without : ℕ → List ℕ → List ℕ
+without q [] = []
+without q (x ∷ rest) = cond (eqb x q) (without q rest) (x ∷ without q rest)
+
+-- What a point that reads or ends gives: the end, or the first way on after reading.
+abbrev pub leaf : (text : List ℕ) (i : ℕ) (cont : ℕ → Option ℕ) (x : Inst) → Option ℕ
+leaf text i cont (Char ranges next) = cond (ltb i (length text) && in_ranges ranges (get_or text i 0)) (cont next) None
+leaf text i cont Match = Some i
+leaf text i cont (Check _ _) = None
+leaf text i cont (Split _ _) = None
+leaf text i cont (Save _ _) = None
+
+-- One point's turn: `rec y r` is the first way on from point `y`, with the points `r` still allowed.
+abbrev pub eps_step : (rec : ℕ → List ℕ → Option ℕ) (text : List ℕ) (i : ℕ) (cont : ℕ → Option ℕ) (q : ℕ) (rem : List ℕ)
+    (x : Inst) → Option ℕ
+eps_step rec text i cont q rem (Char ranges next) = leaf text i cont (Char ranges next)
+eps_step rec text i cont q rem (Check kind next) = cond (holds kind text i) (rec next (without q rem)) None
+eps_step rec text i cont q rem (Split a b) = orelse (rec a (without q rem)) (rec b (without q rem))
+eps_step rec text i cont q rem (Save g next) = rec next (without q rem)
+eps_step rec text i cont q rem Match = Some i
+
+abbrev pub eps : (k : ℕ) (prog : List Inst) (text : List ℕ) (i : ℕ) (cont : ℕ → Option ℕ) (q : ℕ) (rem : List ℕ) → Option ℕ
+eps zero prog text i cont q rem = None
+eps (suc k) prog text i cont q rem =
+    cond (has rem q && ltb q (length prog))
+      (eps_step (λ y r. eps k prog text i cont y r) text i cont q rem (get_or prog q Match))
+      None
+
+-- From point `q` at position `i`, with `m` positions left to read.
+abbrev pub way : (m : ℕ) (prog : List Inst) (text : List ℕ) (i q : ℕ) → Option ℕ
+way zero prog text i q = eps (length prog) prog text i (λ nx. None) q (upto (length prog))
+way (suc m) prog text i q = eps (length prog) prog text i (λ nx. way m prog text (suc i) nx) q (upto (length prog))
+
+-- The first way on from point `nx` after reading the character at `at`.
+abbrev pub next_at : (prog : List Inst) (text : List ℕ) (at nx : ℕ) → Option ℕ
+next_at prog text at nx = way (length text - suc at) prog text (suc at) nx
+
+-- From start `s` on, with `m` positions left: the first start with a way, and the end of the first way there.
+abbrev pub starts_from : (m : ℕ) (prog : List Inst) (text : List ℕ) (s : ℕ) → Option (ℕ × ℕ)
+starts_from zero prog text s = tag s (way (length text - s) prog text s 0)
+starts_from (suc m) prog text s = orelse (tag s (way (length text - s) prog text s 0)) (starts_from m prog text (suc s))
+
+-- The leftmost-first match: the first position with a way through the graph to its end, and the end of the first
+-- way from there, in order of preference.
+abbrev pub leftmost_first : (prog : List Inst) (text : List ℕ) → Option (ℕ × ℕ)
+leftmost_first prog text = starts_from (length text) prog text 0
+
+-- The match of a tree.
+abbrev pub first_match : (n : Node) (text : List ℕ) → Option (ℕ × ℕ)
+first_match n text = leftmost_first (program n) text
+
+-- What a list of the PikeVM at position `at` gives: the first of its points that reads or ends, in order.
+abbrev pub value : (prog : List Inst) (text : List ℕ) (at : ℕ) (pcs starts : List ℕ) → Option (ℕ × ℕ)
+value prog text at [] starts = None
+value prog text at (p ∷ ps) [] = None
+value prog text at (p ∷ ps) (s ∷ ss) =
+    orelse (tag s (leaf text at (next_at prog text at) (get_or prog p Match))) (value prog text at ps ss)
+
+-- What the stack of `add` gives: its points from the top down, each with the points that its way may still pass and
+-- its count.
+abbrev pub pend : (prog : List Inst) (text : List ℕ) (at : ℕ) (cont : ℕ → Option ℕ) (start : ℕ) (stack : List ℕ)
+    (gh : List (ℕ × List ℕ)) → Option (ℕ × ℕ)
+pend prog text at cont start [] gh = None
+pend prog text at cont start (x ∷ xs) [] = None
+pend prog text at cont start (x ∷ xs) (g ∷ gs) =
+    orelse (pend prog text at cont start xs gs) (tag start (eps g.0 prog text at cont x g.1))
+
+abbrev pub gh_at : (gh : List (ℕ × List ℕ)) (j : ℕ) → ℕ × List ℕ
+gh_at gh j = get_or gh j (0, [])
+
+-- What `add` keeps for the order of its list: the first way from `pc` is the first of the list's and the stack's.
+abbrev pub AddPrio :
+    (prog : List Inst) (text : List ℕ) (at pc start : ℕ) (pcs0 starts0 marks pcs starts stack : List ℕ) → Type 0
+AddPrio prog text at pc start pcs0 starts0 marks pcs starts stack =
+    (gh : List (ℕ × List ℕ)) × (length gh ≡ length stack)
+      × (orelse (value prog text at pcs0 starts0)
+            (tag start (eps (length prog) prog text at (next_at prog text at) pc (upto (length prog))))
+          ≡ orelse (value prog text at pcs starts) (pend prog text at (next_at prog text at) start stack gh))
+      × ((j j2 : ℕ) → j < j2 → j2 < length gh → (x : ℕ) → has (gh_at gh j2).1 x ≡ true → has (gh_at gh j).1 x ≡ true)
+      × ((j : ℕ) → j < length gh → (x : ℕ) → x < length prog → has (gh_at gh j).1 x ≡ false → get_or marks x 0 ≡ suc at)
+      × ((j : ℕ) → j < length gh → length (gh_at gh j).1 ≤ (gh_at gh j).0)
+      × ((x : ℕ) → x < length prog → get_or marks x 0 ≡ suc at → (y : ℕ) → y < length prog
+          → Follows text (get_or prog x Match) at y
+          → (get_or marks y 0 ≡ suc at) ⊎ ((j : ℕ) × (j < length stack) × (get_or stack j 0 ≡ y) × (has (gh_at gh j).1 x ≡ false)))
+
+-- ---- The order of the PikeVM's lists
+
+-- What the starts not yet added give: the starts from `at` on, or the match found.
+abbrev pub later : (prog : List Inst) (text : List ℕ) (found : Option (ℕ × ℕ)) (at : ℕ) → Option (ℕ × ℕ)
+later prog text None at = starts_from (length text - at) prog text at
+later prog text (Some f) at = Some f
+
+-- The same once the start `at` is added.
+abbrev pub after : (prog : List Inst) (text : List ℕ) (found : Option (ℕ × ℕ)) (at : ℕ) → Option (ℕ × ℕ)
+after prog text None at = cond (ltb at (length text)) (starts_from (length text - suc at) prog text (suc at)) None
+after prog text (Some f) at = Some f
+
+-- At the top of the scan: the leftmost-first match is the first of the list's, or else of the starts not added.
+abbrev pub ScanPrio : (prog : List Inst) (text : List ℕ) (at : ℕ) (cur cur_s : List ℕ) (found : Option (ℕ × ℕ)) → Type 0
+ScanPrio prog text at cur cur_s found = leftmost_first prog text ≡ orelse (value prog text at cur cur_s) (later prog text found at)
+
+abbrev pub ReadyPrio : (prog : List Inst) (text : List ℕ) (at : ℕ) (cur cur_s : List ℕ) (found : Option (ℕ × ℕ)) → Type 0
+ReadyPrio prog text at cur cur_s found = leftmost_first prog text ≡ orelse (value prog text at cur cur_s) (after prog text found at)
+
+-- While the threads are stepped: the first `k` of them give what the next list gives.
+abbrev pub KPrio :
+    (prog : List Inst) (text : List ℕ) (at k : ℕ) (cur cur_s nxt nxt_s : List ℕ) (found : Option (ℕ × ℕ)) → Type 0
+KPrio prog text at k cur cur_s nxt nxt_s found =
+    ReadyPrio prog text at cur cur_s found
+      × (value prog text at (take k cur) (take k cur_s) ≡ value prog text (suc at) nxt nxt_s)
+      × (length text ≤ at → nxt ≡ [])
+
+abbrev pub AfterPrio : (prog : List Inst) (text : List ℕ) (at : ℕ) (nxt nxt_s : List ℕ) (found : Option (ℕ × ℕ)) → Type 0
+AfterPrio prog text at nxt nxt_s found =
+    (leftmost_first prog text ≡ orelse (value prog text (suc at) nxt nxt_s) (after prog text found at))
+      × (length text ≤ at → nxt ≡ [])

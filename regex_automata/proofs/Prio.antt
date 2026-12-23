@@ -1,0 +1,366 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The order of preference: `orelse`, what the lists and the stack give, and why a point that the list has already
+-- can be skipped.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use None, Option, Some, ⊤
+from Rattle.regex_automata.specs use
+    Follows, eps, eps_step, gh_at, has, holds, in_ranges, leaf, next_at, orelse, pend, starts_from, tag, upto, value, way, without
+from Rattle.regex_automata.types use Char, Check, Inst, Match, Save, Split
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Truth values
+
+pub f_t : false ≡ true → ⊥
+f_t e = subst (λ b. elim b [ false ↦ ⊤ | true ↦ ⊥ ]) e tt
+
+pub b_cases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+b_cases true = inl refl
+b_cases false = inr refl
+
+pub and_l : (a b : Bool) → (a && b) ≡ true → a ≡ true
+and_l true b e = refl
+and_l false b e = absurd (f_t e)
+
+pub and_r : (a b : Bool) → (a && b) ≡ true → b ≡ true
+and_r true b e = e
+and_r false b e = absurd (f_t e)
+
+pub and_false_r : (a b : Bool) → b ≡ false → (a && b) ≡ false
+and_false_r true b e = e
+and_false_r false b e = refl
+
+pub or_r : (a b : Bool) → b ≡ true → (a || b) ≡ true
+or_r true b e = refl
+or_r false b e = e
+
+pub or_l : (a b : Bool) → a ≡ true → (a || b) ≡ true
+or_l true b e = refl
+or_l false b e = absurd (f_t e)
+
+pub or_cases : (a b : Bool) → (a || b) ≡ true → (a ≡ true) ⊎ (b ≡ true)
+or_cases true b e = inl refl
+or_cases false b e = inr e
+
+pub cond_t : {A : Type 0} (c : Bool) (x y : A) → c ≡ true → cond c x y ≡ x
+cond_t true x y e = refl
+cond_t false x y e = absurd (f_t e)
+
+pub cond_f : {A : Type 0} (c : Bool) (x y : A) → c ≡ false → cond c x y ≡ y
+cond_f true x y e = absurd (f_t (sym e))
+cond_f false x y e = refl
+
+pub none_some : {A : Type 0} (v : A) → None ≡ Some v → ⊥
+none_some v e = subst (λ o. elim o [ None ↦ ⊤ | Some _ ↦ ⊥ ]) e tt
+
+-- ---- `orelse` and `tag`
+
+pub orelse_assoc : {A : Type 0} (x y z : Option A) → orelse (orelse x y) z ≡ orelse x (orelse y z)
+orelse_assoc None y z = refl
+orelse_assoc (Some v) y z = refl
+
+pub orelse_none_r : {A : Type 0} (x : Option A) → orelse x None ≡ x
+orelse_none_r None = refl
+orelse_none_r (Some v) = refl
+
+pub orelse_none : {A : Type 0} (x y : Option A) → orelse x y ≡ None → (x ≡ None) × (y ≡ None)
+orelse_none None y e = (refl, e)
+orelse_none (Some v) y e = absurd (none_some v (sym e))
+
+-- A first part that gives nothing whenever the list gives nothing can be left out.
+pub absorb : {A : Type 0} (v e r : Option A) → (v ≡ None → e ≡ None) → orelse v (orelse e r) ≡ orelse v r
+absorb None e r h = ap (λ o. orelse o r) (h refl)
+absorb (Some x) e r h = refl
+
+pub tag_orelse : (s : ℕ) (x y : Option ℕ) → tag s (orelse x y) ≡ orelse (tag s x) (tag s y)
+tag_orelse s None y = refl
+tag_orelse s (Some v) y = refl
+
+pub tag_none : (s : ℕ) (x : Option ℕ) → tag s x ≡ None → x ≡ None
+tag_none s None e = refl
+tag_none s (Some v) e = absurd (none_some (s, v) (sym e))
+
+-- ---- The points still allowed
+
+pub has_upto : (n x : ℕ) → has (upto n) x ≡ ltb x n
+has_upto zero x = grind
+has_upto (suc n) x = grind (has_upto n x)
+
+pub length_upto : (n : ℕ) → length (upto n) ≡ n
+length_upto zero = refl
+length_upto (suc n) = ap suc (length_upto n)
+
+pub has_without_sub : (q x : ℕ) (rem : List ℕ) → has (without q rem) x ≡ true → has rem x ≡ true
+has_without_sub q x [] h = h
+has_without_sub q x (y ∷ rest) h =
+    elim (b_cases (eqb y q)) [
+      | inl e ↦
+        let h' : has (without q rest) x ≡ true =
+          subst (λ b. has (cond b (without q rest) (y ∷ without q rest)) x ≡ true) e h in
+        or_r (eqb x y) (has rest x) (has_without_sub q x rest h')
+      | inr e ↦
+        let h' : (eqb x y || has (without q rest) x) ≡ true =
+          subst (λ b. has (cond b (without q rest) (y ∷ without q rest)) x ≡ true) e h in
+        elim (or_cases (eqb x y) (has (without q rest) x) h') [
+          | inl xy ↦ or_l (eqb x y) (has rest x) xy
+          | inr t ↦ or_r (eqb x y) (has rest x) (has_without_sub q x rest t)
+        ]
+    ]
+
+pub has_without_keep : (q x : ℕ) (rem : List ℕ) → has rem x ≡ true → eqb x q ≡ false → has (without q rem) x ≡ true
+has_without_keep q x [] h ne = h
+has_without_keep q x (y ∷ rest) h ne =
+    elim (b_cases (eqb y q)) [
+      | inl e ↦
+        let xy : eqb x y ≡ false = grind (e, ne) in
+        let t : has rest x ≡ true = grind (h, xy) in
+        subst (λ b. has (cond b (without q rest) (y ∷ without q rest)) x ≡ true) (sym e) (has_without_keep q x rest t ne)
+      | inr e ↦
+        subst (λ b. has (cond b (without q rest) (y ∷ without q rest)) x ≡ true) (sym e)
+          (elim (or_cases (eqb x y) (has rest x) h) [
+            | inl xy ↦ or_l (eqb x y) (has (without q rest) x) xy
+            | inr t ↦ or_r (eqb x y) (has (without q rest) x) (has_without_keep q x rest t ne)
+          ])
+    ]
+
+-- A point that `without` drops: the point itself, or one that was not there.
+pub has_without_false : (q x : ℕ) (rem : List ℕ) → has (without q rem) x ≡ false → (x ≡ q) ⊎ (has rem x ≡ false)
+has_without_false q x rem h =
+    elim (b_cases (eqb x q)) [
+      | inl e ↦ inl (grind (e))
+      | inr ne ↦ elim (b_cases (has rem x)) [
+        | inl t ↦ absurd (f_t (sym h ∙ has_without_keep q x rem t ne))
+        | inr f ↦ inr f
+      ]
+    ]
+
+pub has_without_self : (q : ℕ) (rem : List ℕ) → has (without q rem) q ≡ false
+has_without_self q [] = refl
+has_without_self q (y ∷ rest) =
+    elim (b_cases (eqb y q)) [
+      | inl e ↦ subst (λ b. has (cond b (without q rest) (y ∷ without q rest)) q ≡ false) (sym e) (has_without_self q rest)
+      | inr e ↦
+        let qy : eqb q y ≡ false = grind (e) in
+        subst (λ b. has (cond b (without q rest) (y ∷ without q rest)) q ≡ false) (sym e)
+          (grind (qy, has_without_self q rest))
+    ]
+
+pub length_without_le : (q : ℕ) (rem : List ℕ) → length (without q rem) ≤ length rem
+length_without_le q [] = omega
+length_without_le q (y ∷ rest) =
+    elim (b_cases (eqb y q)) [
+      | inl e ↦
+        let l : length (without q (y ∷ rest)) ≡ length (without q rest) =
+          ap (λ b. length (cond b (without q rest) (y ∷ without q rest))) e in
+        omega (l, length_without_le q rest)
+      | inr e ↦
+        let l : length (without q (y ∷ rest)) ≡ suc (length (without q rest)) =
+          ap (λ b. length (cond b (without q rest) (y ∷ without q rest))) e in
+        omega (l, length_without_le q rest)
+    ]
+
+pub length_without : (q : ℕ) (rem : List ℕ) → has rem q ≡ true → suc (length (without q rem)) ≤ length rem
+length_without q [] h = absurd (f_t h)
+length_without q (y ∷ rest) h =
+    elim (b_cases (eqb y q)) [
+      | inl e ↦
+        let l : length (without q (y ∷ rest)) ≡ length (without q rest) =
+          ap (λ b. length (cond b (without q rest) (y ∷ without q rest))) e in
+        omega (l, length_without_le q rest)
+      | inr e ↦
+        let l : length (without q (y ∷ rest)) ≡ suc (length (without q rest)) =
+          ap (λ b. length (cond b (without q rest) (y ∷ without q rest))) e in
+        let qy : eqb q y ≡ false = grind (e) in
+        let t : has rest q ≡ true = grind (h, qy) in
+        omega (l, length_without q rest t)
+    ]
+
+pub has_nonempty : (rem : List ℕ) (q : ℕ) → has rem q ≡ true → 1 ≤ length rem
+has_nonempty [] q h = absurd (f_t h)
+has_nonempty (y ∷ rest) q h = omega
+
+-- ---- `eps` by cases
+
+pub eps_out : (k : ℕ) (prog : List Inst) (text : List ℕ) (i : ℕ) (cont : ℕ → Option ℕ) (q : ℕ) (rem : List ℕ)
+    → length prog ≤ q → eps k prog text i cont q rem ≡ None
+eps_out zero prog text i cont q rem le = refl
+eps_out (suc k) prog text i cont q rem le =
+    cond_f (has rem q && ltb q (length prog)) _ None (and_false_r (has rem q) (ltb q (length prog)) (grind (le)))
+
+pub eps_open : (k : ℕ) (prog : List Inst) (text : List ℕ) (i : ℕ) (cont : ℕ → Option ℕ) (q : ℕ) (rem : List ℕ)
+    → has rem q ≡ true → q < length prog
+    → eps (suc k) prog text i cont q rem ≡ eps_step (λ y r. eps k prog text i cont y r) text i cont q rem (get_or prog q Match)
+eps_open k prog text i cont q rem h lt =
+    cond_t (has rem q && ltb q (length prog)) _ None (grind (h, lt))
+
+pub eps_shut : (k : ℕ) (prog : List Inst) (text : List ℕ) (i : ℕ) (cont : ℕ → Option ℕ) (q : ℕ) (rem : List ℕ)
+    → has rem q ≡ false → eps k prog text i cont q rem ≡ None
+eps_shut zero prog text i cont q rem h = refl
+eps_shut (suc k) prog text i cont q rem h =
+    cond_f (has rem q && ltb q (length prog)) _ None (grind (h))
+
+-- Past the end of the text, what comes after reading does not count.
+pub step_cont : (rec1 rec2 : ℕ → List ℕ → Option ℕ) (text : List ℕ) (i : ℕ) (c1 c2 : ℕ → Option ℕ) (q : ℕ)
+    (rem : List ℕ) (x : Inst) → ((y : ℕ) (r : List ℕ) → rec1 y r ≡ rec2 y r) → length text ≤ i
+    → eps_step rec1 text i c1 q rem x ≡ eps_step rec2 text i c2 q rem x
+step_cont rec1 rec2 text i c1 c2 q rem (Char ranges next) h le =
+    let f : (ltb i (length text) && in_ranges ranges (get_or text i 0)) ≡ false =
+      grind (le) in
+    cond_f _ (c1 next) None f ∙ sym (cond_f _ (c2 next) None f)
+step_cont rec1 rec2 text i c1 c2 q rem (Check kind next) h le =
+    ap (λ v. cond (holds kind text i) v None) (h next (without q rem))
+step_cont rec1 rec2 text i c1 c2 q rem (Split a b) h le =
+    ap (λ v. orelse v (rec1 b (without q rem))) (h a (without q rem))
+      ∙ ap (λ v. orelse (rec2 a (without q rem)) v) (h b (without q rem))
+step_cont rec1 rec2 text i c1 c2 q rem (Save g next) h le = h next (without q rem)
+step_cont rec1 rec2 text i c1 c2 q rem Match h le = refl
+
+pub eps_cont : (k : ℕ) (prog : List Inst) (text : List ℕ) (i : ℕ) (c1 c2 : ℕ → Option ℕ) (q : ℕ) (rem : List ℕ)
+    → length text ≤ i → eps k prog text i c1 q rem ≡ eps k prog text i c2 q rem
+eps_cont zero prog text i c1 c2 q rem le = refl
+eps_cont (suc k) prog text i c1 c2 q rem le =
+    let ih : (y : ℕ) (r : List ℕ) → eps k prog text i c1 y r ≡ eps k prog text i c2 y r =
+      λ y r. eps_cont k prog text i c1 c2 y r le in
+    ap (λ v. cond (has rem q && ltb q (length prog)) v None)
+      (step_cont (λ y r. eps k prog text i c1 y r) (λ y r. eps k prog text i c2 y r) text i c1 c2 q rem
+        (get_or prog q Match) ih le)
+
+-- ---- Ways and starts
+
+pub way_unfold : (prog : List Inst) (text : List ℕ) (at q : ℕ) → at ≤ length text
+    → way (length text - at) prog text at q
+      ≡ eps (length prog) prog text at (next_at prog text at) q (upto (length prog))
+way_unfold prog text at q le =
+    let cases : (at < length text) ⊎ (length text ≤ at) = omega in
+    elim cases [
+      | inl lt ↦
+        let e : length text - at ≡ suc (length text - suc at) = omega in
+        ap (λ m. way m prog text at q) e
+      | inr ge ↦
+        let e : length text - at ≡ 0 = omega in
+        ap (λ m. way m prog text at q) e
+          ∙ eps_cont (length prog) prog text at (λ nx. None) (next_at prog text at) q (upto (length prog)) ge
+    ]
+
+pub starts_more : (prog : List Inst) (text : List ℕ) (s : ℕ) → s < length text
+    → starts_from (length text - s) prog text s
+      ≡ orelse (tag s (way (length text - s) prog text s 0)) (starts_from (length text - suc s) prog text (suc s))
+starts_more prog text s lt =
+    let e : length text - s ≡ suc (length text - suc s) = omega in
+    ap (λ m. starts_from m prog text s) e
+
+pub starts_last : (prog : List Inst) (text : List ℕ) (s : ℕ) → length text ≤ s
+    → starts_from (length text - s) prog text s ≡ tag s (way (length text - s) prog text s 0)
+starts_last prog text s ge =
+    let e : length text - s ≡ 0 = omega in
+    ap (λ m. starts_from m prog text s) e
+
+-- ---- What a list gives
+
+pub value_snoc : (prog : List Inst) (text : List ℕ) (at : ℕ) (ps ss : List ℕ) (p s : ℕ) → length ss ≡ length ps
+    → value prog text at (ps ++ [ p ]) (ss ++ [ s ])
+      ≡ orelse (value prog text at ps ss) (tag s (leaf text at (next_at prog text at) (get_or prog p Match)))
+value_snoc prog text at [] [] p s l = orelse_none_r _
+value_snoc prog text at [] (y ∷ ss) p s l = absurd omega
+value_snoc prog text at (x ∷ ps) [] p s l = absurd omega
+value_snoc prog text at (x ∷ ps) (y ∷ ss) p s l =
+    ap (λ v. orelse (tag y (leaf text at (next_at prog text at) (get_or prog x Match))) v)
+      (value_snoc prog text at ps ss p s (omega (l)))
+      ∙ sym (orelse_assoc (tag y (leaf text at (next_at prog text at) (get_or prog x Match))) (value prog text at ps ss)
+          (tag s (leaf text at (next_at prog text at) (get_or prog p Match))))
+
+pub value_none : (prog : List Inst) (text : List ℕ) (at : ℕ) (ps ss : List ℕ) → length ss ≡ length ps
+    → value prog text at ps ss ≡ None → (z : ℕ) → z < length ps
+    → leaf text at (next_at prog text at) (get_or prog (get_or ps z 0) Match) ≡ None
+value_none prog text at [] ss l e z lt = absurd omega
+value_none prog text at (x ∷ ps) [] l e z lt = absurd omega
+value_none prog text at (x ∷ ps) (y ∷ ss) l e zero lt = tag_none y _ (orelse_none _ _ e).0
+value_none prog text at (x ∷ ps) (y ∷ ss) l e (suc z) lt =
+    value_none prog text at ps ss (omega (l)) (orelse_none _ _ e).1 z (omega (lt))
+
+pub value_take : (prog : List Inst) (text : List ℕ) (at : ℕ) (ps ss : List ℕ) (k : ℕ) → length ss ≡ length ps
+    → k < length ps
+    → value prog text at (take (suc k) ps) (take (suc k) ss)
+      ≡ orelse (value prog text at (take k ps) (take k ss))
+          (tag (get_or ss k 0) (leaf text at (next_at prog text at) (get_or prog (get_or ps k 0) Match)))
+value_take prog text at [] ss k l lt = absurd omega
+value_take prog text at (x ∷ ps) [] k l lt = absurd omega
+value_take prog text at (x ∷ ps) (y ∷ ss) zero l lt = orelse_none_r _
+value_take prog text at (x ∷ ps) (y ∷ ss) (suc k) l lt =
+    ap (λ v. orelse (tag y (leaf text at (next_at prog text at) (get_or prog x Match))) v)
+      (value_take prog text at ps ss k (omega (l)) (omega (lt)))
+      ∙ sym (orelse_assoc (tag y (leaf text at (next_at prog text at) (get_or prog x Match)))
+          (value prog text at (take k ps) (take k ss))
+          (tag (get_or ss k 0) (leaf text at (next_at prog text at) (get_or prog (get_or ps k 0) Match))))
+
+-- ---- What the stack gives
+
+pub pend_app : (prog : List Inst) (text : List ℕ) (at : ℕ) (cont : ℕ → Option ℕ) (start : ℕ) (xs ys : List ℕ)
+    (gx gy : List (ℕ × List ℕ)) → length gx ≡ length xs → length gy ≡ length ys
+    → pend prog text at cont start (xs ++ ys) (gx ++ gy)
+      ≡ orelse (pend prog text at cont start ys gy) (pend prog text at cont start xs gx)
+pend_app prog text at cont start [] ys [] gy lx ly = sym (orelse_none_r _)
+pend_app prog text at cont start [] ys (g ∷ gx) gy lx ly = absurd omega
+pend_app prog text at cont start (x ∷ xs) ys [] gy lx ly = absurd omega
+pend_app prog text at cont start (x ∷ xs) ys (g ∷ gx) gy lx ly =
+    ap (λ v. orelse v (tag start (eps g.0 prog text at cont x g.1)))
+      (pend_app prog text at cont start xs ys gx gy (omega (lx)) ly)
+      ∙ orelse_assoc (pend prog text at cont start ys gy) (pend prog text at cont start xs gx)
+          (tag start (eps g.0 prog text at cont x g.1))
+
+pub pend_one : (prog : List Inst) (text : List ℕ) (at : ℕ) (cont : ℕ → Option ℕ) (start x : ℕ) (g : ℕ × List ℕ)
+    → pend prog text at cont start (x ∷ []) (g ∷ []) ≡ tag start (eps g.0 prog text at cont x g.1)
+pend_one prog text at cont start x g = refl
+
+-- ---- A point passed before gives nothing new
+
+pub dead : (k : ℕ) (prog : List Inst) (text : List ℕ) (at : ℕ) (cont : ℕ → Option ℕ) (marks rem : List ℕ) (q : ℕ)
+    → ((x : ℕ) → x < length prog → has rem x ≡ true → get_or marks x 0 ≡ suc at → (y : ℕ) → y < length prog
+        → Follows text (get_or prog x Match) at y → get_or marks y 0 ≡ suc at)
+    → ((x : ℕ) → x < length prog → get_or marks x 0 ≡ suc at → leaf text at cont (get_or prog x Match) ≡ None)
+    → (get_or marks q 0 ≡ suc at) ⊎ (length prog ≤ q)
+    → eps k prog text at cont q rem ≡ None
+dead zero prog text at cont marks rem q hs hv mq = refl
+dead (suc k) prog text at cont marks rem q hs hv mq =
+    let ih : (y : ℕ) → (get_or marks y 0 ≡ suc at) ⊎ (length prog ≤ y) → eps k prog text at cont y (without q rem) ≡ None =
+      λ y my. dead k prog text at cont marks (without q rem) y
+        (λ x lx hx mx. hs x lx (has_without_sub q x rem hx) mx) hv my in
+    elim (b_cases (has rem q && ltb q (length prog))) [
+      | inr g ↦ cond_f _ _ None g
+      | inl g ↦
+        let hq : has rem q ≡ true = and_l (has rem q) (ltb q (length prog)) g in
+        let lq : q < length prog = grind (and_r (has rem q) (ltb q (length prog)) g) in
+        let mk : get_or marks q 0 ≡ suc at = elim mq [ inl m ↦ m | inr ge ↦ absurd omega ] in
+        let succ : (y : ℕ) → Follows text (get_or prog q Match) at y → (get_or marks y 0 ≡ suc at) ⊎ (length prog ≤ y) =
+          λ y f. elim (dec y) [ inl ly ↦ inl (hs q lq hq mk y ly f) | inr ge ↦ inr ge ] in
+        cond_t _ _ None g ∙ step (get_or prog q Match) refl succ (hv q lq mk) ih
+    ]
+  where
+    dec : (y : ℕ) → (y < length prog) ⊎ (length prog ≤ y)
+    dec y = omega
+    step : (x : Inst) → get_or prog q Match ≡ x
+      → ((y : ℕ) → Follows text (get_or prog q Match) at y → (get_or marks y 0 ≡ suc at) ⊎ (length prog ≤ y))
+      → leaf text at cont (get_or prog q Match) ≡ None
+      → ((y : ℕ) → (get_or marks y 0 ≡ suc at) ⊎ (length prog ≤ y) → eps k prog text at cont y (without q rem) ≡ None)
+      → eps_step (λ y r. eps k prog text at cont y r) text at cont q rem x ≡ None
+    step (Char ranges next) e sc lv ih2 = subst (λ x. leaf text at cont x ≡ None) e lv
+    step Match e sc lv ih2 = absurd (none_some at (sym (subst (λ x. leaf text at cont x ≡ None) e lv)))
+    step (Check kind next) e sc lv ih2 =
+      elim (b_cases (holds kind text at)) [
+        | inl ht ↦
+          cond_t _ _ None ht
+            ∙ ih2 next (sc next (subst (λ x. Follows text x at next) (sym e) (ht, refl)))
+        | inr hf ↦ cond_f _ _ None hf
+      ]
+    step (Split a b) e sc lv ih2 =
+      let ea = ih2 a (sc a (subst (λ x. Follows text x at a) (sym e) (inl refl))) in
+      let eb = ih2 b (sc b (subst (λ x. Follows text x at b) (sym e) (inr refl))) in
+      ap (λ v. orelse v (eps k prog text at cont b (without q rem))) ea ∙ eb
+    step (Save g next) e sc lv ih2 = ih2 next (sc next (subst (λ x. Follows text x at next) (sym e) refl))
