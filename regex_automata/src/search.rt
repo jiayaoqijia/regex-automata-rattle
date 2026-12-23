@@ -6,7 +6,7 @@
 //! groups, which is tested against the crate.
 
 use super::parse;
-use super::{compile, holds, in_ranges, pike, Inst, Node};
+use super::{compile, holds, member, pike_with, sorted_classes, Inst, Node};
 
 /// A slot that is not set.
 const UNSET: usize = usize::MAX;
@@ -17,6 +17,8 @@ pub struct Regex {
     node: Node,
     prog: Vec<Inst>,
     names: Vec<Vec<u32>>,
+    sorted: Vec<bool>,
+    ghost fast: { specs.Flags prog sorted },
 }
 
 /// Why `Regex::new` refused a pattern.
@@ -109,7 +111,8 @@ impl Regex {
             Some(p) => p,
             None => return Err(Error { kind: parse::TOO_BIG, at: 0 }),
         };
-        Ok(Regex { node: node, prog: prog, names: names })
+        let sorted = sorted_classes(&prog);
+        Ok(Regex { node: node, prog: prog, names: names, sorted: sorted })
     }
 
     /// The tree of the pattern, on which `specs.Matches` defines what matches.
@@ -148,7 +151,7 @@ impl Regex {
     /// The leftmost-first match.
     pub fn find(&self, text: &str) -> Option<Match> {
         let d = decode(text);
-        let (found, _) = pike(&self.prog, &d.chars);
+        let (found, _) = pike_with(&self.prog, &self.sorted, &d.chars);
         match found {
             Some((s, e)) => Some(Match { start: offset(&d, s), end: offset(&d, e) }),
             None => None,
@@ -159,7 +162,7 @@ impl Regex {
     pub fn captures(&self, text: &str) -> Option<Captures> {
         let d = decode(text);
         let slots = self.slots_len();
-        match pike_slots(&self.prog, &d.chars, 0, slots) {
+        match pike_slots(&self.prog, &self.sorted, &d.chars, 0, slots) {
             Some(found) => Some(self.to_bytes(&d, &found)),
             None => None,
         }
@@ -186,7 +189,7 @@ impl Regex {
         let mut at: usize = 0;
         let mut last_end: usize = UNSET;
         while at <= d.chars.len() {
-            let found = match pike_slots(&self.prog, &d.chars, at, slots) {
+            let found = match pike_slots(&self.prog, &self.sorted, &d.chars, at, slots) {
                 Some(f) => f,
                 None => break,
             };
@@ -295,7 +298,9 @@ fn add_slots(
 }
 
 /// The leftmost-first match that starts at `from` or later, with its slots in characters.
-fn pike_slots(prog: &[Inst], text: &[u32], from: usize, slots: usize) -> Option<Vec<usize>> {
+fn pike_slots(prog: &[Inst], sorted: &[bool], text: &[u32], from: usize, slots: usize) -> Option<Vec<usize>>
+    requires { specs.Flags prog.now sorted.now }
+{
     let n = prog.len();
     let mut marks: Vec<usize> = vec![0; n];
     let mut cur = Threads { pcs: Vec::new(), slots: Vec::new() };
@@ -343,7 +348,8 @@ fn pike_slots(prog: &[Inst], text: &[u32], from: usize, slots: usize) -> Option<
                 }
                 Some(Inst::Char(ranges, next)) => {
                     if let Some(x) = c {
-                        if in_ranges(ranges.as_slice(), x) {
+                        let fast = match sorted.get(pc) { Some(b) => *b, None => false };
+                        if member(fast, ranges.as_slice(), x) {
                             add_slots(prog, text, at.saturating_add(1), *next, &mut marks, &mut nxt, &mut scratch, &mut stack);
                         }
                     }

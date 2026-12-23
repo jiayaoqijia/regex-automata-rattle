@@ -1,0 +1,173 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Ranges in order: where `in_ranges` finds a character, and why halving them misses none.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use ⊤
+from Rattle.regex_automata.specs use InPair, above, in_ranges, sorted
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, length
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub false_true : false ≡ true → ⊥
+false_true e = subst (λ b. elim b [ false ↦ ⊤ | true ↦ ⊥ ]) e tt
+
+pub bool_cases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+bool_cases true = inl refl
+bool_cases false = inr refl
+
+pub and_left : (a b : Bool) → (a && b) ≡ true → a ≡ true
+and_left true b e = refl
+and_left false b e = absurd (false_true e)
+
+pub and_right : (a b : Bool) → (a && b) ≡ true → b ≡ true
+and_right true b e = e
+and_right false b e = absurd (false_true e)
+
+pub leb_true : (a b : ℕ) → leb a b ≡ true → a ≤ b
+leb_true a b e = grind
+
+pub ltb_true : (a b : ℕ) → ltb a b ≡ true → a < b
+ltb_true a b e = grind
+
+-- Moving two places along a list.
+pub get_two : (x y : ℕ) (rest : List ℕ) (i : ℕ) → get_or (x ∷ y ∷ rest) (2 * suc i) 0 ≡ get_or rest (2 * i) 0
+get_two x y rest i =
+    let e : 2 * suc i ≡ suc (suc (2 * i)) = omega in
+    ap (λ t. get_or (x ∷ y ∷ rest) t 0) e
+
+pub get_two_hi : (x y : ℕ) (rest : List ℕ) (i : ℕ)
+    → get_or (x ∷ y ∷ rest) (suc (2 * suc i)) 0 ≡ get_or rest (suc (2 * i)) 0
+get_two_hi x y rest i =
+    let e : suc (2 * suc i) ≡ suc (suc (suc (2 * i))) = omega in
+    ap (λ t. get_or (x ∷ y ∷ rest) t 0) e
+
+pub get_zero : (x y : ℕ) (rest : List ℕ) → get_or (x ∷ y ∷ rest) (2 * 0) 0 ≡ x
+get_zero x y rest = refl
+
+pub get_zero_hi : (x y : ℕ) (rest : List ℕ) → get_or (x ∷ y ∷ rest) (suc (2 * 0)) 0 ≡ y
+get_zero_hi x y rest = refl
+
+-- `in_ranges` finds `c` exactly in some range that holds it.
+pub in_pair : (rs : List ℕ) (c : ℕ) → in_ranges rs c ≡ true
+    → (i : ℕ) × (suc (2 * i) < length rs) × InPair rs i c
+in_pair [] c e = absurd (false_true e)
+in_pair (x ∷ []) c e = absurd (false_true e)
+in_pair (x ∷ y ∷ rest) c e =
+    elim (bool_cases (leb x c && leb c y)) [
+      | inl here ↦
+        (0, omega, (leb_true x c (and_left (leb x c) (leb c y) here), leb_true c y (and_right (leb x c) (leb c y) here)))
+      | inr there ↦
+        let later : in_ranges rest c ≡ true = grind (e, there) in
+        let r = in_pair rest c later in
+        (suc r.0, omega (r.1), (rw (get_two x y rest r.0) r.2.0, rw (get_two_hi x y rest r.0) r.2.1))
+    ]
+
+pub pair_in : (rs : List ℕ) (c i : ℕ) → suc (2 * i) < length rs → InPair rs i c → in_ranges rs c ≡ true
+pair_in [] c i lt h = absurd omega
+pair_in (x ∷ []) c i lt h = absurd omega
+pair_in (x ∷ y ∷ rest) c zero lt h = grind (h.0, h.1)
+pair_in (x ∷ y ∷ rest) c (suc i) lt h =
+    let later = pair_in rest c i (omega (lt)) (rw (sym (get_two x y rest i)) h.0, rw (sym (get_two_hi x y rest i)) h.1) in
+    grind (later)
+
+-- In ordered ranges a low end is at most its high end, and a high end is below every later low end.
+pub sorted_pair : (rs : List ℕ) (i : ℕ) → sorted rs ≡ true → suc (2 * i) < length rs
+    → get_or rs (2 * i) 0 ≤ get_or rs (suc (2 * i)) 0
+sorted_pair [] i s lt = absurd omega
+sorted_pair (x ∷ []) i s lt = absurd (false_true s)
+sorted_pair (x ∷ y ∷ rest) zero s lt = leb_true x y (and_left (leb x y) (above y rest) (and_left (leb x y && above y rest) (sorted rest) s))
+sorted_pair (x ∷ y ∷ rest) (suc i) s lt =
+    let tail : sorted rest ≡ true = and_right (leb x y && above y rest) (sorted rest) s in
+    rw (get_two x y rest i, get_two_hi x y rest i) (sorted_pair rest i tail (omega (lt)))
+
+pub sorted_tail : (x y : ℕ) (rest : List ℕ) → sorted (x ∷ y ∷ rest) ≡ true → sorted rest ≡ true
+sorted_tail x y rest s = and_right (leb x y && above y rest) (sorted rest) s
+
+pub sorted_above : (x y : ℕ) (rest : List ℕ) → sorted (x ∷ y ∷ rest) ≡ true → above y rest ≡ true
+sorted_above x y rest s = and_right (leb x y) (above y rest) (and_left (leb x y && above y rest) (sorted rest) s)
+
+-- The first high end is below the low end of every later range.
+pub first_below : (y : ℕ) (rest : List ℕ) (j : ℕ) → above y rest ≡ true → sorted rest ≡ true → suc (2 * j) < length rest
+    → y < get_or rest (2 * j) 0
+first_below y [] j a s lt = absurd omega
+first_below y (u ∷ []) j a s lt = absurd omega
+first_below y (u ∷ v ∷ more) zero a s lt = ltb_true y u a
+first_below y (u ∷ v ∷ more) (suc j) a s lt =
+    let yu : y < u = ltb_true y u a in
+    let uv : u ≤ v = sorted_pair (u ∷ v ∷ more) 0 s omega in
+    let rest_below = first_below v more j (sorted_above u v more s) (sorted_tail u v more s) (omega (lt)) in
+    omega (yu, uv, rest_below, get_two u v more j)
+
+pub sorted_apart : (rs : List ℕ) (i j : ℕ) → sorted rs ≡ true → i < j → suc (2 * j) < length rs
+    → get_or rs (suc (2 * i)) 0 < get_or rs (2 * j) 0
+sorted_apart [] i j s lt l = absurd omega
+sorted_apart (x ∷ []) i j s lt l = absurd (false_true s)
+sorted_apart (x ∷ y ∷ rest) i zero s lt l = absurd omega
+sorted_apart (x ∷ y ∷ rest) zero (suc j) s lt l =
+    let b = first_below y rest j (sorted_above x y rest s) (sorted_tail x y rest s) (omega (l)) in
+    rw (get_two x y rest j) b
+sorted_apart (x ∷ y ∷ rest) (suc i) (suc j) s lt l =
+    rw (get_two x y rest j, get_two_hi x y rest i) (sorted_apart rest i j (sorted_tail x y rest s) (omega (lt)) (omega (l)))
+
+-- What halving uses: low ends grow, and so do high ends.
+pub low_grows : (rs : List ℕ) (m i : ℕ) → sorted rs ≡ true → m ≤ i → suc (2 * i) < length rs
+    → get_or rs (2 * m) 0 ≤ get_or rs (2 * i) 0
+low_grows rs m i s le l =
+    elim (the_cases m i le) [
+      | inl eq ↦ omega (ap (λ t. get_or rs (2 * t) 0) eq)
+      | inr lt ↦ omega (sorted_pair rs m s (omega (lt, l)), sorted_apart rs m i s lt l)
+    ]
+  where
+    the_cases : (a b : ℕ) → a ≤ b → (a ≡ b) ⊎ (a < b)
+    the_cases a b h = elim (bool_cases (eqb a b)) [ inl e ↦ inl (grind (e)) | inr e ↦ inr (grind (e, h)) ]
+
+pub high_grows : (rs : List ℕ) (i m : ℕ) → sorted rs ≡ true → i ≤ m → suc (2 * m) < length rs
+    → get_or rs (suc (2 * i)) 0 ≤ get_or rs (suc (2 * m)) 0
+high_grows rs i m s le l =
+    elim (the_cases i m le) [
+      | inl eq ↦ omega (ap (λ t. get_or rs (suc (2 * t)) 0) eq)
+      | inr lt ↦ omega (sorted_apart rs i m s lt l, sorted_pair rs m s l)
+    ]
+  where
+    the_cases : (a b : ℕ) → a ≤ b → (a ≡ b) ⊎ (a < b)
+    the_cases a b h = elim (bool_cases (eqb a b)) [ inl e ↦ inl (grind (e)) | inr e ↦ inr (grind (e, h)) ]
+
+-- ---- What `is_sorted` reads
+
+pub sorted_drop : (xs : List ℕ) (k : ℕ) → suc k < length xs
+    → sorted (drop k xs)
+      ≡ (leb (get_or xs k 0) (get_or xs (suc k) 0) && above (get_or xs (suc k) 0) (drop (suc (suc k)) xs)
+          && sorted (drop (suc (suc k)) xs))
+sorted_drop [] k lt = absurd omega
+sorted_drop (x ∷ []) k lt = absurd omega
+sorted_drop (x ∷ y ∷ rest) zero lt = refl
+sorted_drop (x ∷ y ∷ rest) (suc k) lt = sorted_drop (y ∷ rest) k omega
+
+pub above_next : (xs : List ℕ) (k h : ℕ) → k < length xs → above h (drop k xs) ≡ ltb h (get_or xs k 0)
+above_next [] k h lt = absurd omega
+above_next (x ∷ xs) zero h lt = refl
+above_next (x ∷ xs) (suc k) h lt = above_next xs k h omega
+
+pub above_end : (xs : List ℕ) (k h : ℕ) → length xs ≤ k → above h (drop k xs) ≡ true
+above_end [] zero h le = refl
+above_end [] (suc k) h le = refl
+above_end (x ∷ xs) zero h le = absurd omega
+above_end (x ∷ xs) (suc k) h le = above_end xs k h omega
+
+pub sorted_none : (xs : List ℕ) (k : ℕ) → length xs ≤ k → sorted (drop k xs) ≡ true
+sorted_none [] zero le = refl
+sorted_none [] (suc k) le = refl
+sorted_none (x ∷ xs) zero le = absurd omega
+sorted_none (x ∷ xs) (suc k) le = sorted_none xs k omega
+
+pub sorted_one : (xs : List ℕ) (k : ℕ) → suc k ≡ length xs → sorted (drop k xs) ≡ false
+sorted_one [] k e = absurd omega
+sorted_one (x ∷ []) zero e = refl
+sorted_one (x ∷ []) (suc k) e = absurd omega
+sorted_one (x ∷ y ∷ rest) zero e = absurd omega
+sorted_one (x ∷ y ∷ rest) (suc k) e = sorted_one (y ∷ rest) k omega

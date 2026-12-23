@@ -1,0 +1,350 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `add` keeps `AddPrio`: the first way from its point is the first of its list and its stack.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use None, Option, Some, ⊤
+from Rattle.regex_automata.specs use
+    AddPrio, Closed, Follows, Has, In, Marked, Succs, eps, eps_step, gh_at, has, holds, leaf, next_at, orelse, pend, tag,
+    upto, value, without
+from Rattle.regex_automata.types use Char, Check, Inst, Match, Save, Split
+from Rattle.regex_automata.crate.proofs.Lists use get_new, get_old, get_set_either, len_snoc
+from Rattle.regex_automata.crate.proofs.Prio use
+    absorb, b_cases, cond_f, cond_t, dead, eps_open, f_t, has_upto, has_without_false, has_without_self,
+    has_without_sub, length_upto, length_without, has_nonempty, orelse_assoc, orelse_none_r, pend_app, tag_orelse,
+    value_none, value_snoc
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, get_or-append, get_or-append_right, get_or-replicate, get_or-set-ne, get_or-set_same,
+    length, length-append, length-replicate, length-take_of_le, replicate, set, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Lists of pairs
+
+abbrev pub G : Type 0
+G = ℕ × List ℕ
+
+pub split_last : (xs : List G) (n : ℕ) → length xs ≡ suc n → xs ≡ take n xs ++ [ gh_at xs n ]
+split_last [] n e = absurd omega
+split_last (x ∷ []) zero e = refl
+split_last (x ∷ []) (suc n) e = absurd omega
+split_last (x ∷ y ∷ rest) zero e = absurd omega
+split_last (x ∷ y ∷ rest) (suc n) e = ap (λ r. x ∷ r) (split_last (y ∷ rest) n (omega (e)))
+
+pub gh_take : (xs : List G) (n j : ℕ) → j < n → gh_at (take n xs) j ≡ gh_at xs j
+gh_take [] zero j lt = refl
+gh_take [] (suc n) j lt = refl
+gh_take (x ∷ xs) zero j lt = absurd omega
+gh_take (x ∷ xs) (suc n) zero lt = refl
+gh_take (x ∷ xs) (suc n) (suc j) lt = gh_take xs n j (omega (lt))
+
+pub gh_left : (xs ys : List G) (j : ℕ) → j < length xs → gh_at (xs ++ ys) j ≡ gh_at xs j
+gh_left xs ys j lt = get_or-append xs ys (0, []) j lt
+
+pub gh_right : (xs ys : List G) (j : ℕ) → length xs ≤ j → gh_at (xs ++ ys) j ≡ gh_at ys (j - length xs)
+gh_right xs ys j le = get_or-append_right xs ys (0, []) j le
+
+pub gh_rep : (n : ℕ) (g : G) (j : ℕ) → j < n → gh_at (replicate n g) j ≡ g
+gh_rep n g j lt = get_or-replicate g (0, []) {i = j} n lt
+
+pub nat_left : (xs ys : List ℕ) (j : ℕ) → j < length xs → get_or (xs ++ ys) j 0 ≡ get_or xs j 0
+nat_left xs ys j lt = get_or-append xs ys 0 j lt
+
+pub nat_right : (xs ys : List ℕ) (j : ℕ) → length xs ≤ j → get_or (xs ++ ys) j 0 ≡ get_or ys (j - length xs) 0
+nat_right xs ys j le = get_or-append_right xs ys 0 j le
+
+-- A mark that is set stays set.
+pub mark_keep : (marks : List ℕ) (p x v : ℕ) → get_or marks x 0 ≡ v → get_or (set marks p v) x 0 ≡ v
+mark_keep marks p x v e = elim (get_set_either marks p x v) [ inl s ↦ s | inr o ↦ o ∙ e ]
+
+pub mark_new : (marks : List ℕ) (p v : ℕ) → p < length marks → get_or (set marks p v) p 0 ≡ v
+mark_new marks p v lt = get_or-set_same marks p v 0 lt
+
+pub mark_old : (marks : List ℕ) (p x v : ℕ) → (x ≡ p → ⊥) → get_or (set marks p v) x 0 ≡ get_or marks x 0
+mark_old marks p x v ne = get_or-set-ne marks p x v 0 (λ e. ne (sym e))
+
+-- ---- What a point's turn puts on the stack
+
+abbrev pub StepEq : (prog : List Inst) (text : List ℕ) (at start p : ℕ) (ys : List ℕ) → Type 0
+StepEq prog text at start p ys =
+    (k : ℕ) (rem : List ℕ) → has rem p ≡ true
+      → tag start (eps (suc k) prog text at (next_at prog text at) p rem)
+        ≡ orelse (tag start (leaf text at (next_at prog text at) (get_or prog p Match)))
+            (pend prog text at (next_at prog text at) start ys (replicate (length ys) (k, without p rem)))
+
+-- The turn of one point, for the instruction `x` that it has.
+abbrev pub Core : (prog : List Inst) (text : List ℕ) (at start p : ℕ) (x : Inst) (ys : List ℕ) → Type 0
+Core prog text at start p x ys =
+    (k : ℕ) (rem : List ℕ)
+      → tag start (eps_step (λ y r. eps k prog text at (next_at prog text at) y r) text at (next_at prog text at) p rem x)
+        ≡ orelse (tag start (leaf text at (next_at prog text at) x))
+            (pend prog text at (next_at prog text at) start ys (replicate (length ys) (k, without p rem)))
+
+pub from_core : (prog : List Inst) (text : List ℕ) (at start p : ℕ) (x : Inst) (ys : List ℕ) → p < length prog
+    → get_or prog p Match ≡ x → Core prog text at start p x ys → StepEq prog text at start p ys
+from_core prog text at start p x ys lp e c k rem h =
+    ap (tag start) (eps_open k prog text at (next_at prog text at) p rem h lp)
+      ∙ subst (λ y. tag start (eps_step (λ q r. eps k prog text at (next_at prog text at) q r) text at (next_at prog text at)
+              p rem y)
+            ≡ orelse (tag start (leaf text at (next_at prog text at) y))
+                (pend prog text at (next_at prog text at) start ys (replicate (length ys) (k, without p rem))))
+          (sym e) (c k rem)
+
+pub core_split : (prog : List Inst) (text : List ℕ) (at start p a b : ℕ) → Core prog text at start p (Split a b) (b ∷ a ∷ [])
+unfolding replicate
+core_split prog text at start p a b k rem =
+    tag_orelse start (eps k prog text at (next_at prog text at) a (without p rem))
+      (eps k prog text at (next_at prog text at) b (without p rem))
+
+pub core_check : (prog : List Inst) (text : List ℕ) (at start p kind nx : ℕ) → holds kind text at ≡ true
+    → Core prog text at start p (Check kind nx) (nx ∷ [])
+unfolding replicate
+core_check prog text at start p kind nx h k rem =
+    ap (tag start) (cond_t (holds kind text at) (eps k prog text at (next_at prog text at) nx (without p rem)) None h)
+
+pub core_check_no : (prog : List Inst) (text : List ℕ) (at start p kind nx : ℕ) → holds kind text at ≡ false
+    → Core prog text at start p (Check kind nx) []
+unfolding replicate
+core_check_no prog text at start p kind nx h k rem =
+    ap (tag start) (cond_f (holds kind text at) (eps k prog text at (next_at prog text at) nx (without p rem)) None h)
+
+pub core_save : (prog : List Inst) (text : List ℕ) (at start p g nx : ℕ) → Core prog text at start p (Save g nx) (nx ∷ [])
+unfolding replicate
+core_save prog text at start p g nx k rem = refl
+
+pub core_char : (prog : List Inst) (text : List ℕ) (at start p : ℕ) (r : List ℕ) (nx : ℕ)
+    → Core prog text at start p (Char r nx) []
+unfolding replicate
+core_char prog text at start p r nx k rem = sym (orelse_none_r _)
+
+pub core_match : (prog : List Inst) (text : List ℕ) (at start p : ℕ) → Core prog text at start p Match []
+unfolding replicate
+core_match prog text at start p k rem = refl
+
+-- ---- The start of `add`
+
+pub prio_init : (prog : List Inst) (text : List ℕ) (at pc start : ℕ) (marks pcs starts : List ℕ)
+    → length marks ≡ length prog → Marked marks pcs (suc at) → Closed prog text pcs starts at
+    → AddPrio prog text at pc start pcs starts marks pcs starts (pc ∷ [])
+prio_init prog text at pc start marks pcs starts lm mk cl =
+    let g : G = (length prog, upto (length prog)) in
+    (g ∷ [], refl, refl,
+     (λ j j2 lt l2 x h. absurd omega),
+     (λ j lj x lx h.
+       let u : has (upto (length prog)) x ≡ true = has_upto (length prog) x ∙ grind (lx) in
+       absurd (f_t (sym (only_zero j x lj h) ∙ u))),
+     (λ j lj. only_len j lj),
+     (λ x lx mx y ly f.
+       let ix = (mk x (omega (lm, lx))).0 mx in
+       let f' : Follows text (get_or prog (get_or pcs ix.0 0) Match) at y =
+         subst (λ q. Follows text (get_or prog q Match) at y) (sym ix.2) f in
+       let hy = cl ix.0 ix.1 y ly f' in
+       inl ((mk y (omega (lm, ly))).1 (hy.0, hy.1, hy.2))))
+  where
+    only_zero : (j x : ℕ) → j < 1 → has (gh_at ((length prog, upto (length prog)) ∷ []) j).1 x ≡ false → has (upto (length prog)) x ≡ false
+    only_zero zero x lt h = h
+    only_zero (suc j) x lt h = absurd omega
+    only_len : (j : ℕ) → j < 1 → length (gh_at ((length prog, upto (length prog)) ∷ []) j).1 ≤ (gh_at ((length prog, upto (length prog)) ∷ []) j).0
+    only_len zero lt = omega (length_upto (length prog))
+    only_len (suc j) lt = absurd omega
+
+-- ---- The end of `add`
+
+pub prio_end : (prog : List Inst) (text : List ℕ) (at pc start : ℕ) (pcs0 starts0 marks pcs starts : List ℕ)
+    → AddPrio prog text at pc start pcs0 starts0 marks pcs starts []
+    → value prog text at pcs starts
+      ≡ orelse (value prog text at pcs0 starts0)
+          (tag start (eps (length prog) prog text at (next_at prog text at) pc (upto (length prog))))
+prio_end prog text at pc start pcs0 starts0 marks pcs starts h =
+    sym (orelse_none_r (value prog text at pcs starts)) ∙ sym h.2
+
+-- ---- A point that needs nothing more
+
+pub prio_skip : (prog : List Inst) (text : List ℕ) (at pc start : ℕ) (pcs0 starts0 marks pcs starts rest : List ℕ) (p : ℕ)
+    → AddPrio prog text at pc start pcs0 starts0 marks pcs starts (rest ++ [ p ])
+    → Marked marks pcs (suc at) → length starts ≡ length pcs → length marks ≡ length prog
+    → (length prog ≤ p) ⊎ (get_or marks p 0 ≡ suc at)
+    → AddPrio prog text at pc start pcs0 starts0 marks pcs starts rest
+prio_skip prog text at pc start pcs0 starts0 marks pcs starts rest p h mk ls lm hp =
+    let gh = h.0 in
+    let n = length rest in
+    let lg : length gh ≡ suc n = h.1 ∙ len_snoc rest p in
+    let sp : gh ≡ take n gh ++ [ gh_at gh n ] = split_last gh n lg in
+    let grest = take n gh in
+    let top = gh_at gh n in
+    let lr : length grest ≡ n = length-take_of_le n gh (omega (lg)) in
+    let cont = next_at prog text at in
+    let v = value prog text at pcs starts in
+    -- The way from the top gives nothing new.
+    let quiet : v ≡ None → tag start (eps top.0 prog text at cont p top.1) ≡ None =
+      λ vn.
+        let hs : (x : ℕ) → x < length prog → has top.1 x ≡ true → get_or marks x 0 ≡ suc at → (y : ℕ) → y < length prog
+            → Follows text (get_or prog x Match) at y → get_or marks y 0 ≡ suc at =
+          λ x lx hx mx y ly f. elim (h.6 x lx mx y ly f) [
+            | inl my ↦ my
+            | inr w ↦
+              let lj : w.0 < suc n = omega (w.1, len_snoc rest p) in
+              let cases : (w.0 < n) ⊎ (w.0 ≡ n) = omega in
+              elim cases [
+                | inl jl ↦ absurd (f_t (sym w.3 ∙ h.3 w.0 n jl (omega (lg)) x hx))
+                | inr je ↦ absurd (f_t (sym (subst (λ j. has (gh_at gh j).1 x ≡ false) je w.3) ∙ hx))
+              ]
+          ] in
+        let hv : (x : ℕ) → x < length prog → get_or marks x 0 ≡ suc at → leaf text at cont (get_or prog x Match) ≡ None =
+          λ x lx mx.
+            let ix = (mk x (omega (lm, lx))).0 mx in
+            subst (λ q. leaf text at cont (get_or prog q Match) ≡ None) ix.2
+              (value_none prog text at pcs starts ls vn ix.0 ix.1) in
+        ap (tag start) (dead top.0 prog text at cont marks top.1 p hs hv (elim hp [ inl ge ↦ inr ge | inr m ↦ inl m ])) in
+    let pe : pend prog text at cont start (rest ++ [ p ]) gh
+        ≡ orelse (tag start (eps top.0 prog text at cont p top.1)) (pend prog text at cont start rest grest) =
+      ap (λ g. pend prog text at cont start (rest ++ [ p ]) g) sp
+        ∙ pend_app prog text at cont start rest (p ∷ []) grest (top ∷ []) lr refl in
+    (grest, lr,
+     h.2 ∙ ap (λ o. orelse v o) pe ∙ absorb v (tag start (eps top.0 prog text at cont p top.1)) (pend prog text at cont start rest grest) quiet,
+     (λ j j2 lt l2 x hx. subst (λ g. has g.1 x ≡ true) (sym (gh_take gh n j (omega (lt, l2, lr))))
+        (h.3 j j2 lt (omega (l2, lr, lg)) x (subst (λ g. has g.1 x ≡ true) (gh_take gh n j2 (omega (l2, lr))) hx))),
+     (λ j lj x lx hx. h.4 j (omega (lj, lr, lg)) x lx (subst (λ g. has g.1 x ≡ false) (gh_take gh n j (omega (lj, lr))) hx)),
+     (λ j lj. subst (λ g. length g.1 ≤ g.0) (sym (gh_take gh n j (omega (lj, lr)))) (h.5 j (omega (lj, lr, lg)))),
+     (λ x lx mx y ly f. elim (h.6 x lx mx y ly f) [
+       | inl my ↦ inl my
+       | inr w ↦
+         let cases : (w.0 < n) ⊎ (w.0 ≡ n) = omega (w.1, len_snoc rest p) in
+         elim cases [
+           | inl jl ↦ inr (w.0, jl, sym (get_old rest p w.0 jl) ∙ w.2, subst (λ g. has g.1 x ≡ false) (sym (gh_take gh n w.0 jl)) w.3)
+           | inr je ↦
+             let yp : y ≡ p = sym w.2 ∙ get_new rest p w.0 je in
+             elim hp [
+               | inl ge ↦ absurd omega
+               | inr m ↦ inl (subst (λ q. get_or marks q 0 ≡ suc at) (sym yp) m)
+             ]
+         ]
+     ]))
+
+-- ---- A new point
+
+pub prio_new : (prog : List Inst) (text : List ℕ) (at pc start : ℕ) (pcs0 starts0 marks pcs starts rest ys : List ℕ)
+    (p : ℕ)
+    → AddPrio prog text at pc start pcs0 starts0 marks pcs starts (rest ++ [ p ])
+    → length starts ≡ length pcs → length marks ≡ length prog
+    → p < length prog → get_or marks p 0 ≢ suc at → Succs text (get_or prog p Match) at ys
+    → StepEq prog text at start p ys
+    → AddPrio prog text at pc start pcs0 starts0 (set marks p (suc at)) (pcs ++ [ p ]) (starts ++ [ start ]) (rest ++ ys)
+prio_new prog text at pc start pcs0 starts0 marks pcs starts rest ys p h ls lm lp ne sc st =
+    let gh = h.0 in
+    let n = length rest in
+    let lg : length gh ≡ suc n = h.1 ∙ len_snoc rest p in
+    let sp : gh ≡ take n gh ++ [ gh_at gh n ] = split_last gh n lg in
+    let grest = take n gh in
+    let top = gh_at gh n in
+    let lr : length grest ≡ n = length-take_of_le n gh (omega (lg)) in
+    let cont = next_at prog text at in
+    let ht : has top.1 p ≡ true =
+      elim (b_cases (has top.1 p)) [
+        | inl t ↦ t
+        | inr f ↦ absurd (ne (h.4 n (omega (lg)) p lp f))
+      ] in
+    let fuel : length top.1 ≤ top.0 = h.5 n (omega (lg)) in
+    let one : 1 ≤ length top.1 = has_nonempty top.1 p ht in
+    let k = top.0 - 1 in
+    let ke : top.0 ≡ suc k = omega (fuel, one) in
+    let rem' = without p top.1 in
+    let g' : G = (k, rem') in
+    let gys = replicate (length ys) g' in
+    let lgys : length gys ≡ length ys = length-replicate (length ys) g' in
+    let lnew : length (grest ++ gys) ≡ length (rest ++ ys) =
+      length-append grest gys ∙ omega (lr, lgys) ∙ sym (length-append rest ys) in
+    let ln : n ≤ length (rest ++ ys) = omega (length-append rest ys) in
+    -- What the new entries of the stack hold.
+    let at_new : (j : ℕ) → n ≤ j → j < length (grest ++ gys) → gh_at (grest ++ gys) j ≡ g' =
+      λ j le lt. gh_right grest gys j (omega (le, lr)) ∙ gh_rep (length ys) g' (j - length grest) (omega (lt, lr, lgys, length-append grest gys)) in
+    let at_old : (j : ℕ) → j < n → gh_at (grest ++ gys) j ≡ gh_at gh j =
+      λ j lt. gh_left grest gys j (omega (lt, lr)) ∙ gh_take gh n j lt in
+    let marks' = set marks p (suc at) in
+    let v = value prog text at pcs starts in
+    let pe : pend prog text at cont start (rest ++ [ p ]) gh
+        ≡ orelse (tag start (eps top.0 prog text at cont p top.1)) (pend prog text at cont start rest grest) =
+      ap (λ g. pend prog text at cont start (rest ++ [ p ]) g) sp
+        ∙ pend_app prog text at cont start rest (p ∷ []) grest (top ∷ []) lr refl in
+    let lf = tag start (leaf text at cont (get_or prog p Match)) in
+    let py = pend prog text at cont start ys gys in
+    let pr = pend prog text at cont start rest grest in
+    let stp : tag start (eps top.0 prog text at cont p top.1) ≡ orelse lf py =
+      ap (λ m. tag start (eps m prog text at cont p top.1)) ke ∙ st k top.1 ht in
+    let eq : orelse v (pend prog text at cont start (rest ++ [ p ]) gh)
+        ≡ orelse (value prog text at (pcs ++ [ p ]) (starts ++ [ start ])) (pend prog text at cont start (rest ++ ys) (grest ++ gys)) =
+      ap (λ o. orelse v o) (pe ∙ ap (λ o. orelse o pr) stp)
+        ∙ ap (λ o. orelse v o) (orelse_assoc lf py pr)
+        ∙ sym (orelse_assoc v lf (orelse py pr))
+        ∙ ap (λ o. orelse o (orelse py pr)) (sym (value_snoc prog text at pcs starts p start ls))
+        ∙ ap (λ o. orelse (value prog text at (pcs ++ [ p ]) (starts ++ [ start ])) o)
+            (sym (pend_app prog text at cont start rest ys grest gys lr lgys)) in
+    (grest ++ gys, lnew, h.2 ∙ eq,
+     -- The ways of the stack allow fewer points as it grows.
+     (λ j j2 lt l2 x hx.
+       let c2 : (j2 < n) ⊎ (n ≤ j2) = omega in
+       elim c2 [
+         | inl j2n ↦
+           subst (λ g. has g.1 x ≡ true) (sym (at_old j (omega (lt, j2n))))
+             (h.3 j j2 lt (omega (j2n, lg)) x (subst (λ g. has g.1 x ≡ true) (at_old j2 j2n) hx))
+         | inr nj2 ↦
+           let hx' : has rem' x ≡ true = subst (λ g. has g.1 x ≡ true) (at_new j2 nj2 l2) hx in
+           let htop : has top.1 x ≡ true = has_without_sub p x top.1 hx' in
+           let c1 : (j < n) ⊎ (n ≤ j) = omega in
+           elim c1 [
+             | inl jn ↦ subst (λ g. has g.1 x ≡ true) (sym (at_old j jn)) (h.3 j n jn (omega (lg)) x htop)
+             | inr nj ↦ subst (λ g. has g.1 x ≡ true) (sym (at_new j nj (omega (lt, l2)))) hx'
+           ]
+       ]),
+     -- The points that a way passed are marked.
+     (λ j lj x lx hx.
+       let c1 : (j < n) ⊎ (n ≤ j) = omega in
+       elim c1 [
+         | inl jn ↦ mark_keep marks p x (suc at) (h.4 j (omega (jn, lg)) x lx (subst (λ g. has g.1 x ≡ false) (at_old j jn) hx))
+         | inr nj ↦
+           let hx' : has rem' x ≡ false = subst (λ g. has g.1 x ≡ false) (at_new j nj lj) hx in
+           elim (has_without_false p x top.1 hx') [
+             | inl xp ↦ subst (λ q. get_or marks' q 0 ≡ suc at) (sym xp) (mark_new marks p (suc at) (omega (lm, lp)))
+             | inr f ↦ mark_keep marks p x (suc at) (h.4 n (omega (lg)) x lx f)
+           ]
+       ]),
+     -- The counts.
+     (λ j lj.
+       let c1 : (j < n) ⊎ (n ≤ j) = omega in
+       elim c1 [
+         | inl jn ↦ subst (λ g. length g.1 ≤ g.0) (sym (at_old j jn)) (h.5 j (omega (jn, lg)))
+         | inr nj ↦
+           let lw : length rem' ≤ k = omega (length_without p top.1 ht, fuel, ke) in
+           subst (λ g. length g.1 ≤ g.0) (sym (at_new j nj lj)) lw
+       ]),
+     -- What follows a marked point is marked, or waits on the stack under a way that passed that point.
+     (λ x lx mx y ly f.
+       let cx : (x ≡ p) ⊎ (x ≡ p → ⊥) = elim (b_cases (eqb x p)) [ inl e ↦ inl (grind (e)) | inr e ↦ inr (λ q. let t : eqb x p ≡ true = grind (q) in f_t (sym e ∙ t)) ] in
+       elim cx [
+         | inl xp ↦
+           let f' : Follows text (get_or prog p Match) at y = subst (λ q. Follows text (get_or prog q Match) at y) xp f in
+           let iy = sc.0 y f' in
+           let ix : n + iy.0 - length rest ≡ iy.0 = omega in
+           inr (n + iy.0, omega (iy.1, length-append rest ys),
+                nat_right rest ys (n + iy.0) omega ∙ ap (λ i. get_or ys i 0) ix ∙ iy.2,
+                subst (λ g. has g.1 x ≡ false) (sym (at_new (n + iy.0) omega (omega (iy.1, lnew, length-append rest ys))))
+                  (subst (λ q. has rem' q ≡ false) (sym xp) (has_without_self p top.1)))
+         | inr xn ↦
+           let mo : get_or marks x 0 ≡ suc at = sym (mark_old marks p x (suc at) xn) ∙ mx in
+           elim (h.6 x lx mo y ly f) [
+             | inl my ↦ inl (mark_keep marks p y (suc at) my)
+             | inr w ↦
+               let cases : (w.0 < n) ⊎ (w.0 ≡ n) = omega (w.1, len_snoc rest p) in
+               elim cases [
+                 | inl jl ↦
+                   inr (w.0, omega (jl, ln), nat_left rest ys w.0 jl ∙ sym (get_old rest p w.0 jl) ∙ w.2,
+                        subst (λ g. has g.1 x ≡ false) (sym (at_old w.0 jl)) w.3)
+                 | inr je ↦
+                   let yp : y ≡ p = sym w.2 ∙ get_new rest p w.0 je in
+                   inl (subst (λ q. get_or marks' q 0 ≡ suc at) (sym yp) (mark_new marks p (suc at) (omega (lm, lp))))
+               ]
+           ]
+       ]))

@@ -7,8 +7,8 @@ license: GPL-3.0-only
 # regex-automata-rattle
 
 Regular expressions on text, with the names and answers of the `regex` crate. What a pattern matches is defined on its
-syntax tree, and the PikeVM is proved to find a match exactly if there is one, with the leftmost start. The parser and
-the choice of the match's end and groups are tested against the crate, not proved.
+syntax tree, and the PikeVM is proved to find a match exactly if there is one, with the leftmost start and the
+leftmost-first end (`first_match` in the specs). The parser and the groups are tested against the crate, not proved.
 
 ## Set up
 
@@ -53,8 +53,8 @@ let all = re.find_iter(text);                  // a Vec<Match>, not an iterator
   script extensions and the break properties. `Error` has a `kind`, one of the constants in `regex_automata::parse`,
   and the position `at`, in characters.
 - No sets of patterns, no anchored search, no bounds. The README has the list of what is missing.
-- `\w`, `\d` and `\s` are Unicode unless `(?-u)` is set, as in the crate. A class with many ranges, such as `\w`, makes
-  each step slower.
+- `\w`, `\d` and `\s` are Unicode unless `(?-u)` is set, as in the crate. A class with many ranges, such as `\w`, is
+  searched by halves, so it costs little more than a small one.
 
 ## Prove with it
 
@@ -80,11 +80,12 @@ let found = is_match_chars(&pattern, &line_chars);   // Option<bool>; None if th
 | `holds kind text i` | Whether assertion `kind` holds at `i`: 0 `\A`, 1 `\z`, 2 and 3 `(?m)^` and `$`, 8 `\b`, 9 `\B`, … |
 | `checked n` | `None` if the tree is too large to compile, else its size |
 | `program n` | The program that `compile` gives |
+| `first_match n text` | The leftmost-first match, `Some (start, end)`, by a search of `program n` in order of preference |
 
 | After | The fact is |
 |:--|:--|
 | `is_match_chars(&p, t)` | `known.is_match_chars.ensures.exactly b eq : (b ≡ true) ↔ ((s e : ℕ) × (s ≤ length t) × Matches p t s e)`, and `.refused` |
-| `find_chars(&p, t)` | `.found`: the span matches; `.first`: none starts earlier; `.none`: no span matches; `.steps`: the bound |
+| `find_chars(&p, t)` | `.found`: the span matches; `.first`: none starts earlier; `.none`: no span matches; `.ends`: the result is `first_match p t`; `.steps`: the bound |
 
 `Rattle.regex_automata.specs.Lemmas.Classes` turns matches of small trees into facts about characters: `in_range`,
 `class_span`, and `pair_span` and `pair_back` for two classes in a row. `Lemmas.Graph` has `accept_sound` and

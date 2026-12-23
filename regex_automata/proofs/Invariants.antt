@@ -4,12 +4,13 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
-from Rattle.regex_automata.crate.given use impl-Node-emit_chain-given, impl-Node-emit_copies-given, in_ranges-given, add-given, pike-given
-from Rattle.regex_automata.specs use AddInv, LoopK, ScanInv, in_ranges as within, chain, copies, entry, limit, points, size
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.regex_automata.crate.given use impl-Node-emit_chain-given, impl-Node-emit_copies-given, in_ranges-given, is_sorted-given, in_sorted-given, sorted_classes-given, add-given, pike_with-given
+from Rattle.regex_automata.specs use AddPrio, Flags, KPrio, ScanPrio, InPair, sorted, AddInv, LoopK, ScanInv, in_ranges as within, chain, copies, entry, limit, points, size
 from std.List use ◌++◌
 from native.List use drop, length
 from std.Path use ◌≡◌
+from std.Logic use ◌⊎◌
 
 abbrev pub impl-Node-emit_copies {𝓁} : impl-Node-emit_copies-given {𝓁, _}
 impl-Node-emit_copies = record {
@@ -40,17 +41,39 @@ in_ranges = record {
     × (within (drop now.k now.args.ranges.now) now.args.c ≡ within now.args.ranges.now now.args.c);
 }
 
+abbrev pub is_sorted {𝓁} : is_sorted-given {𝓁, _}
+is_sorted = record {
+  loop-k = λ now. (now.k ≤ length now.args.ranges.now)
+    × (sorted (drop now.k now.args.ranges.now) ≡ sorted now.args.ranges.now);
+}
+
+abbrev pub in_sorted {𝓁} : in_sorted-given {𝓁, _}
+in_sorted = record {
+  loop-a = λ now. (now.a ≤ now.b) × (2 * now.b ≤ length now.args.ranges.now)
+    × ((i : ℕ) → (i < now.a) ⊎ (now.b ≤ i) → suc (2 * i) < length now.args.ranges.now
+        → InPair now.args.ranges.now i now.args.c → ⊥);
+}
+
+abbrev pub sorted_classes {𝓁} : sorted_classes-given {𝓁, _}
+sorted_classes = record {
+  loop-p = λ now. (now.p ≤ length now.args.prog.now) × (length now.flags ≡ now.p) × Flags now.args.prog.now now.flags;
+}
+
 abbrev pub add {𝓁} : add-given {𝓁, _}
 add = record {
   loop-stack = λ now. AddInv now.args.prog.now now.args.text.now now.args.at now.args.pc now.args.start
     now.args.marks.old now.args.pcs.old now.args.starts.old now.args.steps.old
-    now.marks.old now.pcs.old now.starts.old now.stack.old now.steps.old;
+    now.marks.old now.pcs.old now.starts.old now.stack.old now.steps.old
+    × AddPrio now.args.prog.now now.args.text.now now.args.at now.args.pc now.args.start now.args.pcs.old now.args.starts.old
+      now.marks.old now.pcs.old now.starts.old now.stack.old;
 }
 
-abbrev pub pike {𝓁} : pike-given {𝓁, _}
-pike = record {
+abbrev pub pike_with {𝓁} : pike_with-given {𝓁, _}
+pike_with = record {
   scan = λ now. ScanInv now.args.prog.now now.args.text.now now.at now.marks now.cur now.cur_s now.nxt now.nxt_s now.stack
-    now.found now.steps;
+    now.found now.steps
+    × ScanPrio now.args.prog.now now.args.text.now now.at now.cur now.cur_s now.found;
   loop-k = λ now. LoopK now.args.prog.now now.args.text.now now.at now.k now.marks now.cur now.cur_s now.nxt now.nxt_s
-    now.stack now.found now.steps;
+    now.stack now.found now.steps
+    × KPrio now.args.prog.now now.args.text.now now.at now.k now.cur now.cur_s now.nxt now.nxt_s now.found;
 }

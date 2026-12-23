@@ -1,0 +1,220 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The goals of `is_sorted`, `in_sorted` and `sorted_classes`.
+
+from RattleGenerated.Prelude use ThisTarget, inl, inr, ◌≡◌
+mod SortedGoals ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use None, Option, Some, ⊤
+from Rattle.regex_automata.specs use InPair, SortedAt, above, in_ranges, sorted
+from Rattle.regex_automata.types use Char, Check, Inst, Match, Save, Split
+from Rattle.regex_automata.crate.needs use
+    in_sorted-loop-a-preserved-goal, in_sorted-returns-else-hi-c-goal, in_sorted-returns-goal,
+    is_sorted-loop-k-preserved-goal, is_sorted-returns-goal, is_sorted-returns-then-ranges-ranges-2-goal,
+    is_sorted-returns-then-ranges-ranges-goal, sorted_classes-loop-p-preserved-goal
+from Rattle.regex_automata.crate.proofs.Sizes use elem_get
+from Rattle.regex_automata.crate.proofs.Sorted use
+    above_end, above_next, bool_cases, false_true, high_grows, in_pair, low_grows, pair_in, sorted_drop, sorted_none,
+    sorted_one
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, get_or, length, length-append
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- ---- is_sorted
+
+pub is_sorted-returns-then-ranges-ranges {𝓁} : is_sorted-returns-then-ranges-ranges-goal {𝓁}
+is_sorted-returns-then-ranges-ranges known =
+    let r = known.args.ranges.now in
+    let k = known.loop-k.k in
+    let lt : suc k < length r = omega (known.loop-k-test.is, known.len.ensures.value) in
+    let g0 = elem_get r k known.element-ranges-2.value known.element-ranges-2.is in
+    let g1 = elem_get r (k + 1) known.element-ranges.value known.element-ranges.is in
+    let g1' : get_or r (suc k) 0 ≡ known.element-ranges.value = ap (λ t. get_or r t 0) omega ∙ g1 in
+    let bad : leb (get_or r k 0) (get_or r (suc k) 0) ≡ false = grind (g0, g1', known.if-ranges-ranges.is) in
+    grind (known.loop-k.invariant, sorted_drop r k lt, bad)
+
+pub is_sorted-returns-then-ranges-ranges-2 {𝓁} : is_sorted-returns-then-ranges-ranges-2-goal {𝓁}
+is_sorted-returns-then-ranges-ranges-2 known =
+    let r = known.args.ranges.now in
+    let k = known.loop-k.k in
+    let lt : suc k < length r = omega (known.loop-k-test.is, known.len.ensures.value) in
+    let lt2 : suc (suc k) < length r = omega (known.if-k-len.is, known.len-2.ensures.value) in
+    let g1 = elem_get r (k + 1) known.element-ranges.value known.element-ranges.is in
+    let g1' : get_or r (suc k) 0 ≡ known.element-ranges.value = ap (λ t. get_or r t 0) omega ∙ g1 in
+    let g3 = elem_get r (k + 2) known.element-ranges-3.value known.element-ranges-3.is in
+    let g3' : get_or r (suc (suc k)) 0 ≡ known.element-ranges-3.value = ap (λ t. get_or r t 0) omega ∙ g3 in
+    let an = above_next r (suc (suc k)) (get_or r (suc k) 0) lt2 in
+    let bad : above (get_or r (suc k) 0) (drop (suc (suc k)) r) ≡ false =
+      an ∙ grind (g1', g3', known.if-ranges-ranges-then-k-len.is) in
+    grind (known.loop-k.invariant, sorted_drop r k lt, bad)
+
+pub is_sorted-loop-k-preserved {𝓁} : is_sorted-loop-k-preserved-goal {𝓁}
+is_sorted-loop-k-preserved known =
+    let r = known.args.ranges.now in
+    let k = known.loop-k.k in
+    let lt : suc k < length r = omega (known.loop-k-test.is, known.len.ensures.value) in
+    let g0 = elem_get r k known.element-ranges-2.value known.element-ranges-2.is in
+    let g1 = elem_get r (k + 1) known.element-ranges.value known.element-ranges.is in
+    let g1' : get_or r (suc k) 0 ≡ known.element-ranges.value = ap (λ t. get_or r t 0) omega ∙ g1 in
+    let ok : leb (get_or r k 0) (get_or r (suc k) 0) ≡ true = grind (g0, g1', known.if-ranges-ranges.is) in
+    let nk : known.k.result ≡ suc (suc k) = omega (known.k.is) in
+    let up : above (get_or r (suc k) 0) (drop (suc (suc k)) r) ≡ true =
+      elim known.if-k-len.branch [
+        | inl way ↦
+          let lt2 : suc (suc k) < length r = omega (way.if-k-len.is, known.len-2.ensures.value) in
+          let g3 = elem_get r (k + 2) way.element-ranges-3.value way.element-ranges-3.is in
+          let g3' : get_or r (suc (suc k)) 0 ≡ way.element-ranges-3.value = ap (λ t. get_or r t 0) omega ∙ g3 in
+          above_next r (suc (suc k)) (get_or r (suc k) 0) lt2 ∙ grind (g1', g3', way.if-ranges-ranges-then-k-len.is)
+        | inr way ↦ above_end r (suc (suc k)) (get_or r (suc k) 0) (omega (way.if-k-len.is, known.len-2.ensures.value))
+      ] in
+    let dd : sorted (drop (suc (suc k)) r) ≡ sorted (drop k r) = grind (sorted_drop r k lt, ok, up) in
+    let step : sorted (drop known.k.result r) ≡ sorted (drop k r) = ap (λ t. sorted (drop t r)) nk ∙ dd in
+    (omega (lt, nk), step ∙ known.loop-k.invariant.1)
+
+pub is_sorted-returns {𝓁} : is_sorted-returns-goal {𝓁}
+is_sorted-returns known =
+    let r = known.args.ranges.now in
+    let k = known.loop-k.k in
+    let inv = known.loop-k.invariant in
+    let cases : (length r ≤ k) ⊎ (suc k ≡ length r) = omega (inv.0, known.loop-k-test.is, known.len.ensures.value) in
+    elim cases [
+      | inl le ↦ grind (inv.1, sorted_none r k le, known.len-3.ensures.value, inv.0)
+      | inr e ↦ grind (inv.1, sorted_one r k e, known.len-3.ensures.value)
+    ]
+
+-- ---- in_sorted
+
+pub in_sorted-returns-else-hi-c {𝓁} : in_sorted-returns-else-hi-c-goal {𝓁}
+in_sorted-returns-else-hi-c known =
+    let r = known.args.ranges.now in
+    let m = known.mid.result in
+    let inv = known.loop-a.invariant in
+    let lt : suc (2 * m) < length r = omega (inv.0, inv.1, known.loop-a-test.is, known.mid.is) in
+    let lo = elem_get r (2 * m) known.element-ranges.value known.element-ranges.is in
+    let hi = elem_get r (2 * m + 1) known.element-ranges-2.value known.element-ranges-2.is in
+    let hi' : get_or r (suc (2 * m)) 0 ≡ known.element-ranges-2.value = ap (λ t. get_or r t 0) omega ∙ hi in
+    let inpair : InPair r m known.args.c = (omega (lo, known.if-c-lo.is), omega (hi', known.if-hi-c.is)) in
+    sym (pair_in r known.args.c m lt inpair)
+
+pub in_sorted-returns {𝓁} : in_sorted-returns-goal {𝓁}
+in_sorted-returns known =
+    let r = known.args.ranges.now in
+    let c = known.args.c in
+    let inv = known.loop-a.invariant in
+    elim (bool_cases (in_ranges r c)) [
+      | inl t ↦
+        let w = in_pair r c t in
+        let side : (w.0 < known.loop-a.a) ⊎ (known.loop-a.b ≤ w.0) = omega (inv.0, known.loop-a-test.is) in
+        absurd (inv.2 w.0 side w.1 w.2)
+      | inr f ↦ sym f
+    ]
+
+pub in_sorted-loop-a-preserved {𝓁} : in_sorted-loop-a-preserved-goal {𝓁}
+in_sorted-loop-a-preserved known =
+    let r = known.args.ranges.now in
+    let c = known.args.c in
+    let m = known.mid.result in
+    let a = known.loop-a.a in
+    let b = known.loop-a.b in
+    let inv = known.loop-a.invariant in
+    let s = known.requires in
+    let mb : m < b = omega (known.loop-a-test.is, known.mid.is) in
+    let am : a ≤ m = omega (known.loop-a-test.is, known.mid.is) in
+    let lt : suc (2 * m) < length r = omega (inv.1, mb) in
+    let lo = elem_get r (2 * m) known.element-ranges.value known.element-ranges.is in
+    let hi = elem_get r (2 * m + 1) known.element-ranges-2.value known.element-ranges-2.is in
+    let hi' : get_or r (suc (2 * m)) 0 ≡ known.element-ranges-2.value = ap (λ t. get_or r t 0) omega ∙ hi in
+    elim known.if-c-lo.branch [
+      | inl way ↦
+        let low : (i : ℕ) → m ≤ i → suc (2 * i) < length r → InPair r i c → ⊥ =
+          λ i le li ip. let g = low_grows r m i s le li in absurd (omega (g, lo, way.if-c-lo.is, ip.0)) in
+        rw (way.a-is, way.b-is)
+          (omega (am), omega (inv.1, mb),
+           λ i side li ip. elim side [
+             | inl ia ↦ inv.2 i (inl ia) li ip
+             | inr mi ↦ low i mi li ip
+           ])
+      | inr way ↦
+        let high : (i : ℕ) → i ≤ m → suc (2 * i) < length r → InPair r i c → ⊥ =
+          λ i le li ip. let g = high_grows r i m s le lt in absurd (omega (g, hi', way.if-hi-c.is, ip.1)) in
+        rw (way.a-is, way.b-is, way.a.is)
+          (omega (mb), inv.1,
+           λ i side li ip. elim side [
+             | inl ia ↦ high i (omega (ia)) li ip
+             | inr bi ↦ inv.2 i (inr bi) li ip
+           ])
+    ]
+
+-- ---- sorted_classes
+
+pub ge_old : {A : Type 0} (xs : List A) (v : A) (q : ℕ) → q < length xs → get_elem? (xs ++ [ v ]) q ≡ get_elem? xs q
+ge_old [] v q lt = absurd omega
+ge_old (x ∷ xs) v zero lt = refl
+ge_old (x ∷ xs) v (suc q) lt = ge_old xs v q (omega (lt))
+
+pub ge_new : {A : Type 0} (xs : List A) (v : A) (q : ℕ) → q ≡ length xs → get_elem? (xs ++ [ v ]) q ≡ Some v
+ge_new [] v zero e = refl
+ge_new [] v (suc q) e = absurd omega
+ge_new (x ∷ xs) v zero e = absurd omega
+ge_new (x ∷ xs) v (suc q) e = ge_new xs v q (omega (e))
+
+pub nil_elem : {A : Type 0} (n : ℕ) → get_elem? {A = A} [] n ≡ None
+nil_elem zero = refl
+nil_elem (suc n) = refl
+
+pub ge_past : {A : Type 0} (xs : List A) (v : A) (q : ℕ) → length xs < q → get_elem? (xs ++ [ v ]) q ≡ None
+ge_past [] v zero lt = absurd omega
+ge_past [] v (suc q) lt = nil_elem q
+ge_past (x ∷ xs) v zero lt = absurd omega
+ge_past (x ∷ xs) v (suc q) lt = ge_past xs v q (omega (lt))
+
+pub some_bool : (a b : Bool) → Some a ≡ Some b → a ≡ b
+some_bool a b e = ap (λ o. elim o [ None ↦ a | Some w ↦ w ]) e
+
+pub some_inst : (a b : Inst) → Some a ≡ Some b → a ≡ b
+some_inst a b e = ap (λ o. elim o [ None ↦ a | Some w ↦ w ]) e
+
+pub char_ranges : (r1 r2 : List ℕ) (n1 n2 : ℕ) → Char r1 n1 ≡ Char r2 n2 → r1 ≡ r2
+char_ranges r1 r2 n1 n2 e =
+    ap (λ i. elim i [ Char r _ ↦ r | Check _ _ ↦ r1 | Split _ _ ↦ r1 | Save _ _ ↦ r1 | Match ↦ r1 ]) e
+
+pub none_true : None ≡ Some true → ⊥
+none_true e = subst (λ o. elim o [ None ↦ ⊤ | Some _ ↦ ⊥ ]) e tt
+
+pub sorted_classes-loop-p-preserved {𝓁} : sorted_classes-loop-p-preserved-goal {𝓁}
+sorted_classes-loop-p-preserved known =
+    let prog = known.args.prog.now in
+    let fl = known.loop-p.flags in
+    let p = known.loop-p.p in
+    let f = known.match-prog.f in
+    let inv = known.loop-p.invariant in
+    let new : known.borrow-push.new ≡ fl ++ [ f ] = known.push.ensures.value in
+    let lp : p < length prog = omega (known.loop-p-test.is, known.len.ensures.value) in
+    let here : f ≡ true → SortedAt prog p =
+      λ ft r nx e.
+        let same : Char r nx ≡ known.element-prog.value = some_inst _ _ (sym e ∙ known.element-prog.is) in
+        elim known.match-prog.branch [
+          | inl way ↦
+            let s1 : sorted way.deref.result.now ≡ true = sym way.is_sorted-f.ensures.value ∙ sym way.f-is ∙ ft in
+            let s2 : sorted way.in-Char.field-0 ≡ true = subst (λ l. sorted l ≡ true) way.deref.ensures.value s1 in
+            subst (λ l. sorted l ≡ true) (sym (char_ranges r way.in-Char.field-0 nx way.in-Char.field-1 (same ∙ way.in-Char.is))) s2
+          | inr way ↦ absurd (false_true (sym way.f-is ∙ ft))
+        ] in
+    rw (new)
+      (omega (lp, known.p.is),
+       length-append fl [ f ] ∙ omega (inv.1, known.p.is),
+       λ q e. elim (dec q p) [
+         | inl lt ↦ inv.2 q (sym (ge_old fl f q (omega (inv.1, lt))) ∙ e)
+         | inr (inl eq) ↦
+           let ft : f ≡ true = some_bool f true (sym (ge_new fl f q (omega (inv.1, eq))) ∙ e) in
+           subst (λ t. SortedAt prog t) (sym eq) (here ft)
+         | inr (inr gt) ↦ absurd (none_true (sym (ge_past fl f q (omega (inv.1, gt))) ∙ e))
+       ])
+  where
+    dec : (q p : ℕ) → (q < p) ⊎ ((q ≡ p) ⊎ (p < q))
+    dec q p = omega
