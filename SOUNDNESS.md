@@ -49,7 +49,7 @@ contracts are in [`regex_automata/src/lib.rt`](regex_automata/src/lib.rt).
 | Question | What there is instead |
 |:--|:--|
 | Does the parser read a pattern as regex-syntax does? | Only tested: the same result as the crate, or the same refusal, in every comparison |
-| Are the groups of a match right? | Only tested. The proofs say which match is found; the groups that `captures` gives are compared with the crate |
+| Are the groups of a match right? | `groups_chars` and `pike_groups` are proved to give the groups of the first way (`first_groups`). That `captures` turns them into the crate's byte offsets is tested |
 | Are `find_iter` and `captures_iter` right? | Only tested, with the crate's rule for an empty match right after another |
 | Do `Regex::find` and `Regex::is_match` keep the promises of `find_chars`? | They run the same proved `pike_with` on the program that `compile` gave, with the classes that `sorted_classes` marked, and turn positions of characters into byte offsets. That step is tested, not proved |
 | Does every call end? | Not proved. The PikeVM's own work is bounded, as above |

@@ -8,7 +8,8 @@ license: GPL-3.0-only
 
 Regular expressions on text, with the names and answers of the `regex` crate. What a pattern matches is defined on its
 syntax tree, and the PikeVM is proved to find a match exactly if there is one, with the leftmost start and the
-leftmost-first end (`first_match` in the specs). The parser and the groups are tested against the crate, not proved.
+leftmost-first end (`first_match` in the specs), and the groups of that way (`first_groups`). The parser is tested
+against the crate, not proved.
 
 ## Set up
 
@@ -86,6 +87,7 @@ let found = is_match_chars(&pattern, &line_chars);   // Option<bool>; None if th
 |:--|:--|
 | `is_match_chars(&p, t)` | `known.is_match_chars.ensures.exactly b eq : (b ≡ true) ↔ ((s e : ℕ) × (s ≤ length t) × Matches p t s e)`, and `.refused` |
 | `find_chars(&p, t)` | `.found`: the span matches; `.first`: none starts earlier; `.none`: no span matches; `.ends`: the result is `first_match p t`; `.steps`: the bound |
+| `groups_chars(&p, t, n)` | `.groups`: the slots are `first_groups (program p) t 0 n`, two for each group, `usize::MAX` if unset; `.refused` |
 
 `Rattle.regex_automata.specs.Lemmas.Classes` turns matches of small trees into facts about characters: `in_range`,
 `class_span`, and `pair_span` and `pair_back` for two classes in a row. `Lemmas.Graph` has `accept_sound` and

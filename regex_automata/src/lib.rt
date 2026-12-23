@@ -15,6 +15,7 @@ pub use search::{Captures, Error, Match, Regex};
 ghost { from std.Bool use cond };
 ghost { from native.Bool use eqb };
 ghost { from native.List use get_or };
+ghost { from native.List use replicate };
 ghost { from Rattle.regex_automata.types use Match };
 
 /// The most points a program may have, besides the group of the whole and the end.
@@ -652,6 +653,184 @@ pub fn pike(prog: &[Inst], text: &[u32]) -> (Option<(usize, usize)>, usize)
     pike_with(prog, &sorted, text)
 }
 
+// ---- The PikeVM with groups
+
+/// What the stack of `add_groups` holds: a point to go to, or a slot to put back.
+#[derive(Clone, Copy, Drop)]
+pub enum Frame {
+    Explore(usize),
+    Restore(usize, usize),
+}
+
+/// The slots of thread `k` of a list whose threads have `slots` slots each, one thread after the other.
+fn slots_of(all: &[usize], k: usize, slots: usize) -> Vec<usize>
+    requires { (k + 1) * slots ≤ length all.now }
+    ensures { result ≡ take slots (drop (k * slots) all.now) }
+{
+    let base = k * slots;
+    let mut out: Vec<usize> = Vec::new();
+    let mut i: usize = 0;
+    while i < slots {
+        out.push(all[base + i]);
+        i += 1;
+    }
+    out
+}
+
+/// Puts the slots of thread `k` in `out`, in place of what it held.
+fn load_slots(out: &mut Vec<usize>, all: &[usize], k: usize, slots: usize)
+    requires { (k + 1) * slots ≤ length all.now }
+    ensures { out.new ≡ take slots (drop (k * slots) all.now) }
+{
+    out.clear();
+    let base = k * slots;
+    let mut i: usize = 0;
+    while i < slots {
+        out.push(all[base + i]);
+        i += 1;
+    }
+}
+
+/// Makes `out` `n` slots that no way has set.
+fn reset_slots(out: &mut Vec<usize>, n: usize)
+    ensures { out.new ≡ replicate n specs.unset_slot }
+{
+    out.clear();
+    let mut i: usize = 0;
+    while i < n {
+        out.push(usize::MAX);
+        i += 1;
+    }
+}
+
+/// Puts the slots `sc` after those of `sls`.
+fn append_slots(sls: &mut Vec<usize>, sc: &[usize])
+    ensures { sls.new ≡ sls.old ++ sc.now }
+{
+    let mut i: usize = 0;
+    while i < sc.len() {
+        sls.push(sc[i]);
+        i += 1;
+    }
+}
+
+/// Adds the thread at point `pc`, with the slots `scratch`, and the points that follow it at `at` without reading, in
+/// order of preference, each with its slots. `scratch` is as it was when it returns.
+fn add_groups(
+    prog: &[Inst], text: &[u32], at: usize, pc: usize,
+    marks: &mut Vec<usize>, pcs: &mut Vec<usize>, sls: &mut Vec<usize>, scratch: &mut Vec<usize>, stack: &mut Vec<Frame>,
+)
+    requires room { at ≤ length text.now }
+    requires empty { stack.old ≡ [] }
+    requires list { specs.GroupList prog.now text.now at marks.old pcs.old sls.old (length scratch.old) }
+    ensures list { (stack.new ≡ []) × specs.GroupList prog.now text.now at marks.new pcs.new sls.new (length scratch.old) }
+    ensures same { scratch.new ≡ scratch.old }
+    ensures first {
+        specs.value_g prog.now text.now at pcs.new sls.new (length scratch.old)
+          ≡ specs.orelse (specs.value_g prog.now text.now at pcs.old sls.old (length scratch.old))
+              (specs.eps_g (length prog.now) prog.now text.now at (specs.next_g prog.now text.now at) pc
+                (specs.upto (length prog.now)) scratch.old)
+    }
+{
+    stack.push(Frame::Explore(pc));
+    while let Some(frame) = stack.pop() {
+        match frame {
+            Frame::Restore(slot, old) => {
+                if slot < scratch.len() {
+                    scratch[slot] = old;
+                }
+            }
+            Frame::Explore(p) => {
+                if p >= prog.len() {
+                    continue;
+                }
+                if marks[p] == at + 1 {
+                    continue;
+                }
+                marks[p] = at + 1;
+                match &prog[p] {
+                    Inst::Split(a, b) => {
+                        stack.push(Frame::Explore(*b));
+                        stack.push(Frame::Explore(*a));
+                    }
+                    Inst::Save(slot, next) => {
+                        if *slot < scratch.len() {
+                            stack.push(Frame::Restore(*slot, scratch[*slot]));
+                            scratch[*slot] = at;
+                        }
+                        stack.push(Frame::Explore(*next));
+                    }
+                    Inst::Check(kind, next) => if holds(*kind, text, at) {
+                        stack.push(Frame::Explore(*next));
+                    },
+                    _ => {
+                        pcs.push(p);
+                        append_slots(sls, scratch.as_slice());
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The leftmost-first match that starts at `from` or later, with its `slots` slots, in positions of characters; a slot
+/// that its way did not set is `usize::MAX`.
+pub fn pike_groups(prog: &[Inst], sorted: &[bool], text: &[u32], from: usize, slots: usize) -> Option<Vec<usize>>
+    requires flags { specs.Flags prog.now sorted.now }
+    requires from { from ≤ length text.now }
+    ensures groups { result ≡ specs.first_groups prog.now text.now from slots }
+{
+    let n = prog.len();
+    let mut marks: Vec<usize> = vec![0; n];
+    let mut cur: Vec<usize> = Vec::new();
+    let mut cur_sl: Vec<usize> = Vec::new();
+    let mut nxt: Vec<usize> = Vec::new();
+    let mut nxt_sl: Vec<usize> = Vec::new();
+    let mut stack: Vec<Frame> = Vec::new();
+    let mut scratch: Vec<usize> = Vec::new();
+    let mut found: Option<Vec<usize>> = None;
+    let mut at = from;
+    'scan: loop {
+        if found.is_none() {
+            reset_slots(&mut scratch, slots);
+            add_groups(prog, text, at, 0, &mut marks, &mut cur, &mut cur_sl, &mut scratch, &mut stack);
+        }
+        if cur.is_empty() {
+            if found.is_some() {
+                break 'scan;
+            }
+        }
+        let mut k = 0;
+        while k < cur.len() {
+            let p = cur[k];
+            match &prog[p] {
+                Inst::Match => {
+                    found = Some(slots_of(&cur_sl, k, slots));
+                    break;
+                }
+                Inst::Char(ranges, next) => if at < text.len() {
+                    let fast = if p < sorted.len() { sorted[p] } else { false };
+                    if member(fast, ranges, text[at]) {
+                        load_slots(&mut scratch, &cur_sl, k, slots);
+                        add_groups(prog, text, at + 1, *next, &mut marks, &mut nxt, &mut nxt_sl, &mut scratch, &mut stack);
+                    }
+                },
+                _ => {}
+            }
+            k += 1;
+        }
+        if at == text.len() {
+            break 'scan;
+        }
+        core::mem::swap(&mut cur, &mut nxt);
+        core::mem::swap(&mut cur_sl, &mut nxt_sl);
+        nxt.clear();
+        nxt_sl.clear();
+        at += 1;
+    }
+    found
+}
+
 // ---- Searching with a pattern
 
 /// The leftmost-first match of `pattern` in `text`, as positions of characters, and how many threads the search added;
@@ -680,6 +859,24 @@ pub fn find_chars(pattern: &Node, text: &[u32]) -> Option<(Option<(usize, usize)
 {
     match compile(pattern) {
         Some(prog) => Some(pike(&prog, text)),
+        None => None,
+    }
+}
+
+/// The groups of the leftmost-first match of `pattern` in `text`, as positions of characters: `slots` numbers, two for
+/// each group, `usize::MAX` for a group that took no part; `Some(None)` if nothing matches, and `None` if the pattern is
+/// too large to compile.
+pub fn groups_chars(pattern: &Node, text: &[u32], slots: usize) -> Option<Option<Vec<usize>>>
+    ensures refused { (result ≡ None) ↔ (specs.checked pattern.now ≡ None) }
+    ensures groups {
+        (g : Option (List ℕ)) → result ≡ Some g → g ≡ specs.first_groups (specs.program pattern.now) text.now 0 slots
+    }
+{
+    match compile(pattern) {
+        Some(prog) => {
+            let sorted = sorted_classes(&prog);
+            Some(pike_groups(&prog, &sorted, text, 0, slots))
+        }
         None => None,
     }
 }

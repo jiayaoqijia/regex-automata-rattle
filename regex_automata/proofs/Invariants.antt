@@ -5,10 +5,11 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
-from Rattle.regex_automata.crate.given use impl-Node-emit_chain-given, impl-Node-emit_copies-given, in_ranges-given, is_sorted-given, in_sorted-given, sorted_classes-given, add-given, pike_with-given
-from Rattle.regex_automata.specs use AddPrio, Flags, KPrio, ScanPrio, InPair, sorted, AddInv, LoopK, ScanInv, in_ranges as within, chain, copies, entry, limit, points, size
+from Rattle.regex_automata.crate.given use impl-Node-emit_chain-given, impl-Node-emit_copies-given, in_ranges-given, is_sorted-given, in_sorted-given, sorted_classes-given, add-given, pike_with-given, slots_of-given, load_slots-given, reset_slots-given, append_slots-given, add_groups-given,
+    pike_groups-given
+from Rattle.regex_automata.specs use unset_slot, AddGList, AddGPrio, LoopKG, ScanG, AddPrio, Flags, KPrio, ScanPrio, InPair, sorted, AddInv, LoopK, ScanInv, in_ranges as within, chain, copies, entry, limit, points, size
 from std.List use ◌++◌
-from native.List use drop, length
+from native.List use drop, length, replicate, take
 from std.Path use ◌≡◌
 from std.Logic use ◌⊎◌
 
@@ -76,4 +77,42 @@ pike_with = record {
   loop-k = λ now. LoopK now.args.prog.now now.args.text.now now.at now.k now.marks now.cur now.cur_s now.nxt now.nxt_s
     now.stack now.found now.steps
     × KPrio now.args.prog.now now.args.text.now now.at now.k now.cur now.cur_s now.nxt now.nxt_s now.found;
+}
+
+abbrev pub slots_of {𝓁} : slots_of-given {𝓁, _}
+slots_of = record {
+  loop-i = λ now. (now.i ≤ now.args.slots) × (now.base ≡ now.args.k * now.args.slots)
+    × (now.out ≡ take now.i (drop now.base now.args.all.now));
+}
+
+abbrev pub load_slots {𝓁} : load_slots-given {𝓁, _}
+load_slots = record {
+  loop-i = λ now. (now.i ≤ now.args.slots) × (now.base ≡ now.args.k * now.args.slots)
+    × (now.out.old ≡ take now.i (drop now.base now.args.all.now));
+}
+
+abbrev pub reset_slots {𝓁} : reset_slots-given {𝓁, _}
+reset_slots = record {
+  loop-i = λ now. (now.i ≤ now.args.n) × (now.out.old ≡ replicate now.i unset_slot);
+}
+
+abbrev pub append_slots {𝓁} : append_slots-given {𝓁, _}
+append_slots = record {
+  loop-i = λ now. (now.i ≤ length now.args.sc.now) × (now.sls.old ≡ now.args.sls.old ++ take now.i now.args.sc.now);
+}
+
+abbrev pub add_groups {𝓁} : add_groups-given {𝓁, _}
+add_groups = record {
+  loop-stack = λ now. AddGList now.args.prog.now now.args.text.now now.args.at now.args.scratch.old
+    now.marks.old now.pcs.old now.sls.old now.scratch.old
+    × AddGPrio now.args.prog.now now.args.text.now now.args.at now.args.pc now.args.pcs.old now.args.sls.old
+      now.args.scratch.old now.marks.old now.pcs.old now.sls.old now.scratch.old now.stack.old;
+}
+
+abbrev pub pike_groups {𝓁} : pike_groups-given {𝓁, _}
+pike_groups = record {
+  scan = λ now. ScanG now.args.prog.now now.args.text.now now.args.from now.at now.marks now.cur now.cur_sl now.nxt
+    now.nxt_sl now.stack now.found now.args.slots;
+  loop-k = λ now. LoopKG now.args.prog.now now.args.text.now now.args.from now.at now.k now.marks now.cur now.cur_sl
+    now.nxt now.nxt_sl now.stack now.found now.args.slots;
 }

@@ -16,7 +16,8 @@ pub mod Lemmas
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use None, Option, Some, ⊤
 from Rattle.core.specs.Text.Utf8 use encode_all
-from Rattle.regex_automata.types use Alt, Cat, Char, Check, Class, Empty, Group, Inst, Look, Match, Node, Repeat, Save, Split
+from Rattle.regex_automata.types use
+    Alt, Cat, Char, Check, Class, Empty, Explore, Frame, Group, Inst, Look, Match, Node, Repeat, Restore, Save, Split
 from Rattle.regex_automata.specs.Data use word_ranges
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_elem?, get_or, length, replicate, set, take
@@ -663,4 +664,155 @@ KPrio prog text at k cur cur_s nxt nxt_s found =
 abbrev pub AfterPrio : (prog : List Inst) (text : List ℕ) (at : ℕ) (nxt nxt_s : List ℕ) (found : Option (ℕ × ℕ)) → Type 0
 AfterPrio prog text at nxt nxt_s found =
     (leftmost_first prog text ≡ orelse (value prog text (suc at) nxt nxt_s) (after prog text found at))
+      × (length text ≤ at → nxt ≡ [])
+
+-- ---- Groups: the same search, with the slots that each way sets
+
+-- A slot that no way has set.
+abbrev pub unset_slot : ℕ
+unset_slot = 18446744073709551615
+
+-- What a point that reads or ends gives: the slots at the end of the first way on.
+abbrev pub leaf_g : (text : List ℕ) (i : ℕ) (cont : ℕ → List ℕ → Option (List ℕ)) (x : Inst) (sl : List ℕ)
+    → Option (List ℕ)
+leaf_g text i cont (Char ranges next) sl =
+    cond (ltb i (length text) && in_ranges ranges (get_or text i 0)) (cont next sl) None
+leaf_g text i cont Match sl = Some sl
+leaf_g text i cont (Check _ _) sl = None
+leaf_g text i cont (Split _ _) sl = None
+leaf_g text i cont (Save _ _) sl = None
+
+-- One point's turn, as `eps_step`; `Save g` puts the position into slot `g`, if there is one.
+abbrev pub eps_step_g : (rec : ℕ → List ℕ → List ℕ → Option (List ℕ)) (text : List ℕ) (i : ℕ)
+    (cont : ℕ → List ℕ → Option (List ℕ)) (q : ℕ) (rem sl : List ℕ) (x : Inst) → Option (List ℕ)
+eps_step_g rec text i cont q rem sl (Char ranges next) = leaf_g text i cont (Char ranges next) sl
+eps_step_g rec text i cont q rem sl (Check kind next) = cond (holds kind text i) (rec next (without q rem) sl) None
+eps_step_g rec text i cont q rem sl (Split a b) = orelse (rec a (without q rem) sl) (rec b (without q rem) sl)
+eps_step_g rec text i cont q rem sl (Save g next) = rec next (without q rem) (set sl g i)
+eps_step_g rec text i cont q rem sl Match = Some sl
+
+abbrev pub eps_g : (k : ℕ) (prog : List Inst) (text : List ℕ) (i : ℕ) (cont : ℕ → List ℕ → Option (List ℕ)) (q : ℕ)
+    (rem sl : List ℕ) → Option (List ℕ)
+eps_g zero prog text i cont q rem sl = None
+eps_g (suc k) prog text i cont q rem sl =
+    cond (has rem q && ltb q (length prog))
+      (eps_step_g (λ y r s. eps_g k prog text i cont y r s) text i cont q rem sl (get_or prog q Match))
+      None
+
+abbrev pub way_g : (m : ℕ) (prog : List Inst) (text : List ℕ) (i q : ℕ) (sl : List ℕ) → Option (List ℕ)
+way_g zero prog text i q sl = eps_g (length prog) prog text i (λ nx s. None) q (upto (length prog)) sl
+way_g (suc m) prog text i q sl =
+    eps_g (length prog) prog text i (λ nx s. way_g m prog text (suc i) nx s) q (upto (length prog)) sl
+
+abbrev pub next_g : (prog : List Inst) (text : List ℕ) (at nx : ℕ) (sl : List ℕ) → Option (List ℕ)
+next_g prog text at nx sl = way_g (length text - suc at) prog text (suc at) nx sl
+
+-- From start `s` on: the slots of the first way from the first start that has one, each start with `n` slots unset.
+abbrev pub starts_g : (m : ℕ) (prog : List Inst) (text : List ℕ) (s n : ℕ) → Option (List ℕ)
+starts_g zero prog text s n = way_g (length text - s) prog text s 0 (replicate n unset_slot)
+starts_g (suc m) prog text s n =
+    orelse (way_g (length text - s) prog text s 0 (replicate n unset_slot)) (starts_g m prog text (suc s) n)
+
+-- The groups of the leftmost-first match from position `from` on, as `n` slots.
+abbrev pub first_groups : (prog : List Inst) (text : List ℕ) (from n : ℕ) → Option (List ℕ)
+first_groups prog text from n = starts_g (length text - from) prog text from n
+
+-- What a list gives, its slots kept flat, `n` for each point.
+abbrev pub value_g : (prog : List Inst) (text : List ℕ) (at : ℕ) (pcs sls : List ℕ) (n : ℕ) → Option (List ℕ)
+value_g prog text at [] sls n = None
+value_g prog text at (p ∷ ps) sls n =
+    orelse (leaf_g text at (next_g prog text at) (get_or prog p Match) (take n sls)) (value_g prog text at ps (drop n sls) n)
+
+-- The slots as they will be when the frame `j` of a stack is taken: the frames above it put back.
+abbrev pub unwind : (stack : List Frame) (sl : List ℕ) → List ℕ
+unwind [] sl = sl
+unwind (Explore _ ∷ fs) sl = unwind fs sl
+unwind (Restore g old ∷ fs) sl = set (unwind fs sl) g old
+
+-- What the stack of `add_groups` gives, bottom first; a frame's note is its count, its points and its slots.
+abbrev pub pend_g : (prog : List Inst) (text : List ℕ) (at : ℕ) (cont : ℕ → List ℕ → Option (List ℕ)) (stack : List Frame)
+    (gh : List (ℕ × List ℕ × List ℕ)) → Option (List ℕ)
+pend_g prog text at cont [] gh = None
+pend_g prog text at cont (f ∷ fs) [] = None
+pend_g prog text at cont (Explore x ∷ fs) (g ∷ gs) = orelse (pend_g prog text at cont fs gs) (eps_g g.0 prog text at cont x g.1 g.2)
+pend_g prog text at cont (Restore _ _ ∷ fs) (g ∷ gs) = pend_g prog text at cont fs gs
+
+abbrev pub gg_at : (gh : List (ℕ × List ℕ × List ℕ)) (j : ℕ) → ℕ × List ℕ × List ℕ
+gg_at gh j = get_or gh j (0, [], [])
+
+abbrev pub frame_at : (stack : List Frame) (j : ℕ) → Frame
+frame_at stack j = get_or stack j (Restore 0 0)
+
+-- A point whose turn adds it to the list.
+abbrev pub listed : Inst → Bool
+listed (Char _ _) = true
+listed Match = true
+listed (Check _ _) = false
+listed (Split _ _) = false
+listed (Save _ _) = false
+
+-- The list of `add_groups` at `at`: its points are marked, each marked point that reads or ends is in it, what
+-- follows a marked point is marked, and each point has `n` slots.
+abbrev pub GroupList : (prog : List Inst) (text : List ℕ) (at : ℕ) (marks pcs sls : List ℕ) (n : ℕ) → Type 0
+GroupList prog text at marks pcs sls n =
+    (length marks ≡ length prog) × (length sls ≡ length pcs * n) × MarksBelow marks (suc at)
+      × ((z : ℕ) → z < length pcs → (get_or pcs z 0 < length prog) × (get_or marks (get_or pcs z 0) 0 ≡ suc at))
+      × ((x : ℕ) → x < length prog → get_or marks x 0 ≡ suc at → listed (get_or prog x Match) ≡ true → In pcs x)
+      × ((x : ℕ) → x < length prog → get_or marks x 0 ≡ suc at → (y : ℕ) → y < length prog
+          → Follows text (get_or prog x Match) at y → get_or marks y 0 ≡ suc at)
+
+-- While `add_groups` runs: the list as in `GroupList`, but what follows a marked point may still wait on the stack.
+abbrev pub AddGList :
+    (prog : List Inst) (text : List ℕ) (at : ℕ) (sc0 marks pcs sls sc : List ℕ) → Type 0
+AddGList prog text at sc0 marks pcs sls sc =
+    (length marks ≡ length prog) × (length sls ≡ length pcs * length sc0) × MarksBelow marks (suc at)
+      × ((z : ℕ) → z < length pcs → (get_or pcs z 0 < length prog) × (get_or marks (get_or pcs z 0) 0 ≡ suc at))
+      × ((x : ℕ) → x < length prog → get_or marks x 0 ≡ suc at → listed (get_or prog x Match) ≡ true → In pcs x)
+      × (length sc ≡ length sc0)
+
+-- The order, as `AddPrio`, and the slots: each frame to explore has the slots that it will be taken with.
+abbrev pub AddGPrio :
+    (prog : List Inst) (text : List ℕ) (at pc : ℕ) (pcs0 sls0 sc0 marks pcs sls sc : List ℕ) (stack : List Frame) → Type 0
+AddGPrio prog text at pc pcs0 sls0 sc0 marks pcs sls sc stack =
+    (gh : List (ℕ × List ℕ × List ℕ)) × (length gh ≡ length stack)
+      × (orelse (value_g prog text at pcs0 sls0 (length sc0))
+            (eps_g (length prog) prog text at (next_g prog text at) pc (upto (length prog)) sc0)
+          ≡ orelse (value_g prog text at pcs sls (length sc0)) (pend_g prog text at (next_g prog text at) stack gh))
+      × ((j j2 : ℕ) → j < j2 → j2 < length gh → (x : ℕ) → has (gg_at gh j2).1 x ≡ true → has (gg_at gh j).1 x ≡ true)
+      × ((j : ℕ) → j < length gh → (x : ℕ) → x < length prog → has (gg_at gh j).1 x ≡ false → get_or marks x 0 ≡ suc at)
+      × ((j : ℕ) → j < length gh → length (gg_at gh j).1 ≤ (gg_at gh j).0)
+      × ((x : ℕ) → x < length prog → get_or marks x 0 ≡ suc at → (y : ℕ) → y < length prog
+          → Follows text (get_or prog x Match) at y
+          → (get_or marks y 0 ≡ suc at)
+            ⊎ ((j : ℕ) × (j < length stack) × (frame_at stack j ≡ Explore y) × (has (gg_at gh j).1 x ≡ false)))
+      × (unwind stack sc ≡ sc0)
+      × ((j y : ℕ) → j < length stack → frame_at stack j ≡ Explore y → (gg_at gh j).2 ≡ unwind (drop (suc j) stack) sc)
+
+-- What the starts not yet added give, and the same once the start `at` is added.
+abbrev pub later_g : (prog : List Inst) (text : List ℕ) (found : Option (List ℕ)) (at n : ℕ) → Option (List ℕ)
+later_g prog text None at n = starts_g (length text - at) prog text at n
+later_g prog text (Some f) at n = Some f
+
+abbrev pub after_g : (prog : List Inst) (text : List ℕ) (found : Option (List ℕ)) (at n : ℕ) → Option (List ℕ)
+after_g prog text None at n = cond (ltb at (length text)) (starts_g (length text - suc at) prog text (suc at) n) None
+after_g prog text (Some f) at n = Some f
+
+-- The scan of `pike_groups`, at the top of its loop.
+abbrev pub ScanG :
+    (prog : List Inst) (text : List ℕ) (from at : ℕ) (marks cur cur_sl nxt nxt_sl : List ℕ) (stack : List Frame)
+      (found : Option (List ℕ)) (n : ℕ) → Type 0
+ScanG prog text from at marks cur cur_sl nxt nxt_sl stack found n =
+    (from ≤ at) × (at ≤ length text) × GroupList prog text at marks cur cur_sl n × (nxt ≡ []) × (nxt_sl ≡ [])
+      × (stack ≡ []) × (first_groups prog text from n ≡ orelse (value_g prog text at cur cur_sl n) (later_g prog text found at n))
+
+-- While the threads of position `at` are stepped, `k` of them so far.
+abbrev pub LoopKG :
+    (prog : List Inst) (text : List ℕ) (from at k : ℕ) (marks cur cur_sl nxt nxt_sl : List ℕ) (stack : List Frame)
+      (found : Option (List ℕ)) (n : ℕ) → Type 0
+LoopKG prog text from at k marks cur cur_sl nxt nxt_sl stack found n =
+    (from ≤ at) × (at ≤ length text) × (k ≤ length cur) × (length cur_sl ≡ length cur * n)
+      × ((z : ℕ) → z < length cur → get_or cur z 0 < length prog)
+      × GroupList prog text (at + 1) marks nxt nxt_sl n × (stack ≡ [])
+      × (first_groups prog text from n ≡ orelse (value_g prog text at cur cur_sl n) (after_g prog text found at n))
+      × (value_g prog text at (take k cur) (take (k * n) cur_sl) n ≡ value_g prog text (suc at) nxt nxt_sl n)
       × (length text ≤ at → nxt ≡ [])
