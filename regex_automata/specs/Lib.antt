@@ -14,7 +14,7 @@ pub mod Data
 pub mod Lemmas
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
-from RattleGenerated.Prelude use None, Option, Some, ⊤
+from RattleGenerated.Prelude use None, Option, Some, min, ⊤
 from Rattle.core.specs.Text.Utf8 use encode_all
 from Rattle.regex_automata.types use
     Alt, Cat, Char, Check, Class, Empty, Explore, Frame, Group, Inst, Look, Match, Node, Repeat, Restore, Save, Split
@@ -816,3 +816,93 @@ LoopKG prog text from at k marks cur cur_sl nxt nxt_sl stack found n =
       × (first_groups prog text from n ≡ orelse (value_g prog text at cur cur_sl n) (after_g prog text found at n))
       × (value_g prog text at (take k cur) (take (k * n) cur_sl) n ≡ value_g prog text (suc at) nxt nxt_sl n)
       × (length text ≤ at → nxt ≡ [])
+
+-- ---- The prefilter
+
+-- Point `q` is beyond the program, or among the points `reach`.
+abbrev pub seen : (prog : List Inst) (reach : List Bool) (q : ℕ) → Type 0
+seen prog reach q = q < length prog → get_or reach q false ≡ true
+
+-- What a point among `reach` leads to without reading is among them too; it is not the end; and the characters that
+-- it reads are in the ranges `f`. A check is passed over, whatever it says.
+abbrev pub StepIn : (prog : List Inst) (reach : List Bool) (f : List ℕ) (x : Inst) → Type 0
+StepIn prog reach f (Char ranges next) = (c : ℕ) → in_ranges ranges c ≡ true → in_ranges f c ≡ true
+StepIn prog reach f (Check kind next) = seen prog reach next
+StepIn prog reach f (Split a b) = seen prog reach a × seen prog reach b
+StepIn prog reach f (Save g next) = seen prog reach next
+StepIn prog reach f Match = ⊥
+
+abbrev pub StartClosed : (prog : List Inst) (reach : List Bool) (f : List ℕ) → Type 0
+StartClosed prog reach f = (p : ℕ) → p < length prog → get_or reach p false ≡ true → StepIn prog reach f (get_or prog p Match)
+
+-- The same without the ranges and the end: the points that the start reaches without reading.
+abbrev pub NextIn : (prog : List Inst) (reach : List Bool) (x : Inst) → Type 0
+NextIn prog reach (Char ranges next) = ⊤
+NextIn prog reach (Check kind next) = seen prog reach next
+NextIn prog reach (Split a b) = seen prog reach a × seen prog reach b
+NextIn prog reach (Save g next) = seen prog reach next
+NextIn prog reach Match = ⊤
+
+abbrev pub Shut : (prog : List Inst) (reach : List Bool) → Type 0
+Shut prog reach = (p : ℕ) → p < length prog → get_or reach p false ≡ true → NextIn prog reach (get_or prog p Match)
+
+-- A filter for the starts: a position whose character is not in `f` begins no match. `None` filters nothing.
+abbrev pub FilterOk : (prog : List Inst) (filt : Option (List ℕ)) → Type 0
+FilterOk prog None = ⊤
+FilterOk prog (Some f) = (reach : List Bool) × StartClosed prog reach f × seen prog reach 0
+
+-- While `start_points` runs: what a point among `reach` leads to is among them, or still on the stack.
+abbrev pub covered : (prog : List Inst) (reach : List Bool) (stack : List ℕ) (q : ℕ) → Type 0
+covered prog reach stack q = seen prog reach q ⊎ (has stack q ≡ true)
+
+abbrev pub NextCov : (prog : List Inst) (reach : List Bool) (stack : List ℕ) (x : Inst) → Type 0
+NextCov prog reach stack (Char ranges next) = ⊤
+NextCov prog reach stack (Check kind next) = covered prog reach stack next
+NextCov prog reach stack (Split a b) = covered prog reach stack a × covered prog reach stack b
+NextCov prog reach stack (Save g next) = covered prog reach stack next
+NextCov prog reach stack Match = ⊤
+
+abbrev pub ShutCov : (prog : List Inst) (reach : List Bool) (stack : List ℕ) → Type 0
+ShutCov prog reach stack =
+    (p : ℕ) → p < length prog → get_or reach p false ≡ true → NextCov prog reach stack (get_or prog p Match)
+
+-- While `start_filter` runs: a point among `reach` is not the end, and the characters that it reads are in `f`.
+abbrev pub OkAt : (f : List ℕ) (x : Inst) → Type 0
+OkAt f (Char ranges next) = (c : ℕ) → in_ranges ranges c ≡ true → in_ranges f c ≡ true
+OkAt f (Check kind next) = ⊤
+OkAt f (Split a b) = ⊤
+OkAt f (Save g next) = ⊤
+OkAt f Match = ⊥
+
+-- ---- The matches that do not overlap
+
+-- From `at` on, after a match that ended at `last`: the first match from `at`, unless it is empty and at `last`, in which
+-- case the search starts again one further; then the matches from its end. `k` bounds the steps.
+abbrev pub iter_g : (k : ℕ) (prog : List Inst) (text : List ℕ) (n at last : ℕ) → List (List ℕ)
+iter_g zero prog text n at last = []
+iter_g (suc k) prog text n at last =
+    cond (leb at (length text))
+      (elim (first_groups prog text at n) [
+        | None ↦ []
+        | Some g ↦ elim (get_elem? g 0) [
+          | None ↦ []
+          | Some s ↦ elim (get_elem? g 1) [
+            | None ↦ []
+            | Some e ↦ cond (eqb s e && eqb e last) (iter_g k prog text n (suc at) last) (g ∷ iter_g k prog text n e e)
+          ]
+        ]
+      ])
+      []
+
+-- How many steps the search may take: two for each position and three more, which no text uses up, since each step
+-- moves on or skips one empty match.
+abbrev pub iter_steps : (len : ℕ) → ℕ
+iter_steps len = min (2 * len + 3) 18446744073709551615
+
+-- The matches of `captures_iter` and `find_iter`, as positions of characters, with `n` slots each.
+abbrev pub all_groups : (prog : List Inst) (text : List ℕ) (n : ℕ) → List (List ℕ)
+all_groups prog text n = iter_g (iter_steps (length text)) prog text n 0 unset_slot
+
+-- The span of a match: its first two slots.
+abbrev pub span_of : (g : List ℕ) → ℕ × ℕ
+span_of g = (get_or g 0 0, get_or g 1 0)

@@ -49,11 +49,11 @@ contracts are in [`regex_automata/src/lib.rt`](regex_automata/src/lib.rt).
 | Question | What there is instead |
 |:--|:--|
 | Does the parser read a pattern as regex-syntax does? | Only tested: the same result as the crate, or the same refusal, in every comparison |
-| Are the groups of a match right? | `groups_chars` and `pike_groups` are proved to give the groups of the first way (`first_groups`). That `captures` turns them into the crate's byte offsets is tested |
-| Are `find_iter` and `captures_iter` right? | Only tested, with the crate's rule for an empty match right after another |
-| Do `Regex::find` and `Regex::is_match` keep the promises of `find_chars`? | They run the same proved `pike_with` on the program that `compile` gave, with the classes that `sorted_classes` marked, and turn positions of characters into byte offsets. That step is tested, not proved |
+| Are the groups of a match right? | `groups_chars`, `pike_groups` and `pike_groups_with` are proved to give the groups of the first way (`first_groups`). That `captures` turns them into the crate's byte offsets is tested |
+| Are `find_iter` and `captures_iter` right? | In positions of characters they are proved to give `all_groups`, the rule written in the specification. That this rule is the crate's, and the byte offsets, are tested |
+| Do `Regex::find` and `Regex::is_match` keep the promises of `find_chars`? | They run the proved `pike_with_filter`, which has `pike_with`'s contract, on the program that `compile` gave, with the classes that `sorted_classes` marked and the filter of `start_filter`, and turn positions of characters into byte offsets. That step is tested, not proved |
 | Does every call end? | Not proved. The PikeVM's own work is bounded, as above |
-| Is it fast? | [Benchmarks](README.md#benchmarks), and nothing is proved |
+| Is it fast? | [Benchmarks](README.md#benchmarks), and nothing is proved. That the prefilter skips only starts that no match has is proved; how much it skips is not |
 | Can a program run out of memory or stack? | Nothing. Either one ends the program, and the theorem allows that. The parser goes 250 groups deep at most |
 
 ## What the proofs rest on

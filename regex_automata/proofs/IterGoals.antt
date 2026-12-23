@@ -1,0 +1,136 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The goal of `groups_iter`: each way out of its loop leaves no match for the rule to add.
+
+from RattleGenerated.Prelude use ThisTarget, inl, inr, ◌≡◌
+mod IterGoals ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use None, Option, Some, ⊤
+from Rattle.regex_automata.specs use first_groups, iter_g, span_of
+from Rattle.regex_automata.types use Inst
+from Rattle.regex_automata.crate.needs use groups_iter-returns-clause-all-goal, spans_iter-loop-g-preserved-goal
+from native.Bool use leb
+from native.List use get_elem?, get_or, get_or-eq_default, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from std.Logic use ◌⊎◌
+
+abbrev pub nil_g : List (List ℕ)
+nil_g = []
+
+pub cond_nil : (b : Bool) → cond b nil_g nil_g ≡ nil_g
+cond_nil true = refl
+cond_nil false = refl
+
+pub iter_past : (k : ℕ) (prog : List Inst) (text : List ℕ) (n at last : ℕ) → length text < at
+    → iter_g (suc k) prog text n at last ≡ nil_g
+iter_past k prog text n at last lt = let lf : leb at (length text) ≡ false = grind in rw (lf) refl
+
+pub iter_none : (k : ℕ) (prog : List Inst) (text : List ℕ) (n at last : ℕ) → first_groups prog text at n ≡ None
+    → iter_g (suc k) prog text n at last ≡ nil_g
+iter_none k prog text n at last e = rw (e) (cond_nil (leb at (length text)))
+
+pub iter_short : (k : ℕ) (prog : List Inst) (text : List ℕ) (n at last : ℕ) (g : List ℕ)
+    → first_groups prog text at n ≡ Some g → length g ≤ 1 → iter_g (suc k) prog text n at last ≡ nil_g
+iter_short k prog text n at last [] e l = rw (e) (cond_nil (leb at (length text)))
+iter_short k prog text n at last (x ∷ []) e l = rw (e) (cond_nil (leb at (length text)))
+iter_short k prog text n at last (x ∷ y ∷ r) e l = absurd (omega (l))
+
+pub iter_some : (f : ℕ) (prog : List Inst) (text : List ℕ) (n at last : ℕ) → 0 < f
+    → ((k : ℕ) → iter_g (suc k) prog text n at last ≡ nil_g) → iter_g f prog text n at last ≡ nil_g
+iter_some zero prog text n at last l h = absurd (omega (l))
+iter_some (suc k) prog text n at last l h = h k
+
+pub groups_iter-returns-clause-all {𝓁} : groups_iter-returns-clause-all-goal {𝓁}
+groups_iter-returns-clause-all known =
+    let prog = known.args.prog.now in
+    let text = known.args.text.now in
+    let n = known.args.slots in
+    let at = known.loop-fuel.at in
+    let last = known.loop-fuel.last in
+    let f = known.loop-fuel.fuel in
+    let stop : iter_g f prog text n at last ≡ nil_g =
+      elim known.after-loop-fuel.branch [
+        | inl way ↦
+          iter_some f prog text n at last way.loop-fuel-test.is
+            (λ k. iter_past k prog text n at last (omega (way.if-at-len.is, way.len-2.ensures.value)))
+        | inr (inl way) ↦
+          iter_some f prog text n at last way.loop-fuel-test.is
+            (λ k. iter_none k prog text n at last (sym way.pike_groups_with.ensures.groups ∙ way.in-None.is))
+        | inr (inr (inl way)) ↦
+          let g = way.in-Some.field-0 in
+          let fg : first_groups prog text at n ≡ Some g = sym way.pike_groups_with.ensures.groups ∙ way.in-Some.is in
+          let no : (0 < length way.deref.result.now) → ⊥ = rw (way.in-None-get.is) at way.get.ensures.value in
+          let cases : (length g ≤ 0) ⊎ (0 < length g) = omega in
+          let l0 : length g ≤ 0 =
+            elim cases [
+              | inl a ↦ a
+              | inr b ↦ absurd (no (subst (λ m. 0 < length m) (sym way.deref.ensures.value) b))
+            ] in
+          iter_some f prog text n at last way.loop-fuel-test.is (λ k. iter_short k prog text n at last g fg (omega (l0)))
+        | inr (inr (inr (inl way))) ↦
+          let g = way.in-Some.field-0 in
+          let fg : first_groups prog text at n ≡ Some g = sym way.pike_groups_with.ensures.groups ∙ way.in-Some.is in
+          let no : (1 < length way.deref-2.result.now) → ⊥ = rw (way.in-None-get-2.is) at way.get-2.ensures.value in
+          let cases : (length g ≤ 1) ⊎ (1 < length g) = omega in
+          let l1 : length g ≤ 1 =
+            elim cases [
+              | inl a ↦ a
+              | inr b ↦ absurd (no (subst (λ m. 1 < length m) (sym way.deref-2.ensures.value) b))
+            ] in
+          iter_some f prog text n at last way.loop-fuel-test.is (λ k. iter_short k prog text n at last g fg l1)
+        | inr (inr (inr (inr way))) ↦
+          let z : f ≡ 0 = omega (way.loop-fuel-test.is) in
+          subst (λ x. iter_g x prog text n at last ≡ nil_g) (sym z) refl
+      ] in
+    sym (append-nil known.loop-fuel.out) ∙ ap (λ t. known.loop-fuel.out ++ t) (sym stop) ∙ known.loop-fuel.invariant
+
+-- ---- `spans_iter`
+
+pub slot_some : (g : List ℕ) (i v : ℕ) → get_elem? g i ≡ Some v → get_or g i 0 ≡ v
+slot_some [] i v e = absurd (subst (λ o. elim o [ None ↦ ⊤ | Some _ ↦ ⊥ ]) e tt)
+slot_some (x ∷ g) zero v e = ap (λ o. elim o [ None ↦ x | Some w ↦ w ]) e
+slot_some (x ∷ g) (suc i) v e = slot_some g i v e
+
+pub slot_none : (g : List ℕ) (i : ℕ) → (i < length g → ⊥) → get_or g i 0 ≡ 0
+slot_none g i h =
+    let cases : (i < length g) ⊎ (length g ≤ i) = omega in
+    elim cases [
+      | inl lt ↦ absurd (h lt)
+      | inr ge ↦ get_or-eq_default g 0 ge
+    ]
+
+pub spans_iter-loop-g-preserved {𝓁} : spans_iter-loop-g-preserved-goal {𝓁}
+spans_iter-loop-g-preserved known =
+    let g = known.in-Some.field-0.now in
+    let nx = rw (known.in-Some.is) at known.next.ensures.value in
+    let s0 : known.match-get.s ≡ get_or g 0 0 =
+      elim known.match-get.branch [
+        | inl w ↦
+          let h = rw (w.in-Some-get.is) at known.get.ensures.value in
+          w.s-is ∙ sym (slot_some g 0 w.in-Some-get.field-0.now (subst (λ m. get_elem? m 0 ≡ Some w.in-Some-get.field-0.now)
+            known.deref-2.ensures.value h.1))
+        | inr w ↦
+          let h = rw (w.in-None.is) at known.get.ensures.value in
+          w.s-is ∙ sym (slot_none g 0 (λ l. h (subst (λ m. 0 < length m) (sym known.deref-2.ensures.value) l)))
+      ] in
+    let e1 : known.match-get-2.e ≡ get_or g 1 0 =
+      elim known.match-get-2.branch [
+        | inl w ↦
+          let h = rw (w.in-Some-get-2.is) at known.get-2.ensures.value in
+          w.e-is ∙ sym (slot_some g 1 w.in-Some-get-2.field-0.now (subst (λ m. get_elem? m 1 ≡ Some w.in-Some-get-2.field-0.now)
+            known.deref-3.ensures.value h.1))
+        | inr w ↦
+          let h = rw (w.in-None-get.is) at known.get-2.ensures.value in
+          w.e-is ∙ sym (slot_none g 1 (λ l. h (subst (λ m. 1 < length m) (sym known.deref-3.ensures.value) l)))
+      ] in
+    let sp : (known.match-get.s, known.match-get-2.e) ≡ span_of g = rw (s0, e1) refl in
+    let out = known.loop-g.out in
+    let rest = known.borrow-next.new in
+    ap (λ o. o ++ map span_of rest) known.push.ensures.value
+      ∙ append_assoc out [ (known.match-get.s, known.match-get-2.e) ] (map span_of rest)
+      ∙ ap (λ q. out ++ (q ∷ map span_of rest)) sp
+      ∙ ap (λ it. out ++ map span_of it) (sym nx.lower) ∙ known.loop-g.invariant

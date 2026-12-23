@@ -11,10 +11,13 @@ pub mod parse;
 pub mod search;
 
 pub use search::{Captures, Error, Match, Regex};
+use core::simd::prelude::*;
+use core::simd::{Mask, Simd};
 
 ghost { from std.Bool use cond };
 ghost { from native.Bool use eqb };
 ghost { from native.List use get_or };
+ghost { from std.List use map };
 ghost { from native.List use replicate };
 ghost { from Rattle.regex_automata.types use Match };
 
@@ -560,9 +563,12 @@ fn add(
 }
 
 /// The leftmost-first match of the program in `text`, as positions of characters, and how many threads the search
-/// added to its lists.
-pub fn pike_with(prog: &[Inst], sorted: &[bool], text: &[u32]) -> (Option<(usize, usize)>, usize)
-    requires { specs.Flags prog.now sorted.now }
+/// added to its lists. It skips the positions where `filt`, from `start_filter`, says that no match begins.
+pub fn pike_with_filter(
+    prog: &[Inst], sorted: &[bool], filt: &Option<Vec<u32>>, text: &[u32],
+) -> (Option<(usize, usize)>, usize)
+    requires flags { specs.Flags prog.now sorted.now }
+    requires filter { specs.FilterOk prog.now filt.now }
     ensures reached {
         (t e : ℕ) → result.0 ≡ Some (t, e)
           → (p : ℕ) × (p < length prog.now) × (get_or prog.now p Match ≡ Match)
@@ -589,7 +595,7 @@ pub fn pike_with(prog: &[Inst], sorted: &[bool], text: &[u32]) -> (Option<(usize
     let mut stack: Vec<usize> = Vec::new();
     let mut steps = 0;
     let mut found: Option<(usize, usize)> = None;
-    let mut at = 0;
+    let mut at = jump(filt, text, 0);
     'scan: loop {
         if found.is_none() {
             add(prog, text, at, 0, at, &mut marks, &mut cur, &mut cur_s, &mut stack, &mut steps);
@@ -625,8 +631,35 @@ pub fn pike_with(prog: &[Inst], sorted: &[bool], text: &[u32]) -> (Option<(usize
         nxt.clear();
         nxt_s.clear();
         at += 1;
+        if found.is_none() && cur.is_empty() {
+            at = jump(filt, text, at);
+        }
     }
     (found, steps)
+}
+
+/// The leftmost-first match of the program in `text`, as positions of characters, and how many threads the search
+/// added to its lists.
+pub fn pike_with(prog: &[Inst], sorted: &[bool], text: &[u32]) -> (Option<(usize, usize)>, usize)
+    requires { specs.Flags prog.now sorted.now }
+    ensures reached {
+        (t e : ℕ) → result.0 ≡ Some (t, e)
+          → (p : ℕ) × (p < length prog.now) × (get_or prog.now p Match ≡ Match)
+            × (w : List Bool) × specs.Walk prog.now text.now 0 t w p e
+    }
+    ensures within { (t e : ℕ) → result.0 ≡ Some (t, e) → (t ≤ e) × (e ≤ length text.now) }
+    ensures first {
+        (t e : ℕ) → result.0 ≡ Some (t, e) → (s e2 p : ℕ) → s < t → p < length prog.now → get_or prog.now p Match ≡ Match
+          → (w : List Bool) → specs.Walk prog.now text.now 0 s w p e2 → ⊥
+    }
+    ensures none {
+        result.0 ≡ None → (s e p : ℕ) → s < length text.now + 1 → p < length prog.now → get_or prog.now p Match ≡ Match
+          → (w : List Bool) → specs.Walk prog.now text.now 0 s w p e → ⊥
+    }
+    ensures steps { result.1 ≤ (length text.now + 1) * length prog.now }
+    ensures ends { result.0 ≡ specs.leftmost_first prog.now text.now }
+{
+    pike_with_filter(prog, sorted, &None, text)
 }
 
 /// The leftmost-first match of the program in `text`, as positions of characters, and how many threads the search
@@ -773,10 +806,135 @@ fn add_groups(
     }
 }
 
-/// The leftmost-first match that starts at `from` or later, with its `slots` slots, in positions of characters; a slot
-/// that its way did not set is `usize::MAX`.
-pub fn pike_groups(prog: &[Inst], sorted: &[bool], text: &[u32], from: usize, slots: usize) -> Option<Vec<usize>>
+// ---- The prefilter
+
+/// The points that the start reaches without reading a character, a check passed over whatever it says.
+fn start_points(prog: &[Inst]) -> Vec<bool>
+    ensures len { length result ≡ length prog.now }
+    ensures shut { specs.Shut prog.now result }
+    ensures start { specs.seen prog.now result 0 }
+{
+    let n = prog.len();
+    let mut reach: Vec<bool> = vec![false; n];
+    let mut stack: Vec<usize> = Vec::new();
+    stack.push(0);
+    while let Some(p) = stack.pop() {
+        if p >= n {
+            continue;
+        }
+        if reach[p] {
+            continue;
+        }
+        reach[p] = true;
+        match &prog[p] {
+            Inst::Split(a, b) => {
+                stack.push(*b);
+                stack.push(*a);
+            }
+            Inst::Save(_, next) => stack.push(*next),
+            Inst::Check(_, next) => stack.push(*next),
+            _ => {}
+        }
+    }
+    reach
+}
+
+/// Puts the ranges `r` after those of `out`.
+fn append_ranges(out: &mut Vec<u32>, r: &[u32])
+    ensures { out.new ≡ out.old ++ r.now }
+{
+    let mut i: usize = 0;
+    while i < r.len() {
+        out.push(r[i]);
+        i += 1;
+    }
+}
+
+/// The characters that a match must begin with, as ranges: those of every point that the start reaches without
+/// reading. `None` if a match may be empty there, or if there are more than four ranges.
+pub fn start_filter(prog: &[Inst]) -> Option<Vec<u32>>
+    ensures { specs.FilterOk prog.now result }
+{
+    let reach = start_points(prog);
+    let mut out: Vec<u32> = Vec::new();
+    let mut p: usize = 0;
+    while p < prog.len() {
+        if reach[p] {
+            match &prog[p] {
+                Inst::Match => return None,
+                Inst::Char(ranges, _) => {
+                    if ranges.len() % 2 != 0 {
+                        return None;
+                    }
+                    append_ranges(&mut out, ranges.as_slice());
+                    if out.len() > 8 {
+                        return None;
+                    }
+                }
+                _ => {}
+            }
+        }
+        p += 1;
+    }
+    Some(out)
+}
+
+/// The first position from `at` on whose character is in `filt`, or the end; `at` if there is no filter.
+/// Whether one of the 8 characters from `p` on is in the ranges `f`. The 8 are compared at once, as memchr-rattle
+/// compares its bytes: a load of the lanes, a test of each range against all of them, and one `any` at the end.
+#[inline(always)]
+fn block_hits(f: &[u32], text: &[u32], p: usize) -> bool
+    requires { p + 8 ≤ length text.now }
+    ensures { result ≡ false → (i : ℕ) → i < 8 → specs.in_ranges f.now (get_or text.now (p + i) 0) ≡ false }
+{
+    let lanes = Simd::<u32, 8>::from_slice(&text[p..]);
+    let mut acc = Mask::<i32, 8>::splat(false);
+    let mut i: usize = 0;
+    while i + 1 < f.len() {
+        let low = Simd::<u32, 8>::splat(f[i]);
+        let high = Simd::<u32, 8>::splat(f[i + 1]);
+        acc = acc | (lanes.simd_ge(low) & lanes.simd_le(high));
+        i += 2;
+    }
+    acc.any()
+}
+
+fn jump(filt: &Option<Vec<u32>>, text: &[u32], at: usize) -> usize
+    requires { at ≤ length text.now }
+    ensures within { (at ≤ result) × (result ≤ length text.now) }
+    ensures none { filt.now ≡ None → result ≡ at }
+    ensures skipped {
+        (f : List ℕ) → filt.now ≡ Some f → (q : ℕ) → at ≤ q → q < result → specs.in_ranges f (get_or text.now q 0) ≡ false
+    }
+{
+    match filt {
+        None => at,
+        Some(f) => {
+            let mut p = at;
+            'blocks: while p + 8 <= text.len() {
+                if block_hits(f.as_slice(), text, p) {
+                    break 'blocks;
+                }
+                p += 8;
+            }
+            while p < text.len() {
+                if in_ranges(f.as_slice(), text[p]) {
+                    break;
+                }
+                p += 1;
+            }
+            p
+        }
+    }
+}
+
+/// The same as `pike_groups`, with a filter of the starts: while no thread is left and nothing is found, it jumps to
+/// the next position whose character is in `filt`.
+pub fn pike_groups_with(
+    prog: &[Inst], sorted: &[bool], filt: &Option<Vec<u32>>, text: &[u32], from: usize, slots: usize,
+) -> Option<Vec<usize>>
     requires flags { specs.Flags prog.now sorted.now }
+    requires filter { specs.FilterOk prog.now filt.now }
     requires from { from ≤ length text.now }
     ensures groups { result ≡ specs.first_groups prog.now text.now from slots }
 {
@@ -789,7 +947,7 @@ pub fn pike_groups(prog: &[Inst], sorted: &[bool], text: &[u32], from: usize, sl
     let mut stack: Vec<Frame> = Vec::new();
     let mut scratch: Vec<usize> = Vec::new();
     let mut found: Option<Vec<usize>> = None;
-    let mut at = from;
+    let mut at = jump(filt, text, from);
     'scan: loop {
         if found.is_none() {
             reset_slots(&mut scratch, slots);
@@ -827,8 +985,21 @@ pub fn pike_groups(prog: &[Inst], sorted: &[bool], text: &[u32], from: usize, sl
         nxt.clear();
         nxt_sl.clear();
         at += 1;
+        if found.is_none() && cur.is_empty() {
+            at = jump(filt, text, at);
+        }
     }
     found
+}
+
+/// The leftmost-first match that starts at `from` or later, with its `slots` slots, in positions of characters; a slot
+/// that its way did not set is `usize::MAX`.
+pub fn pike_groups(prog: &[Inst], sorted: &[bool], text: &[u32], from: usize, slots: usize) -> Option<Vec<usize>>
+    requires flags { specs.Flags prog.now sorted.now }
+    requires from { from ≤ length text.now }
+    ensures groups { result ≡ specs.first_groups prog.now text.now from slots }
+{
+    pike_groups_with(prog, sorted, &None, text, from, slots)
 }
 
 // ---- Searching with a pattern
@@ -861,6 +1032,72 @@ pub fn find_chars(pattern: &Node, text: &[u32]) -> Option<(Option<(usize, usize)
         Some(prog) => Some(pike(&prog, text)),
         None => None,
     }
+}
+
+/// The matches that do not overlap, from left to right, with their groups, as positions of characters. The first
+/// search starts at 0. After a match that ends at `e`, the next one starts at `e`; if it gives an empty match at `e`
+/// again, that one is skipped and the search starts at `e + 1`. This is `specs.all_groups`.
+pub fn groups_iter(
+    prog: &[Inst], sorted: &[bool], filt: &Option<Vec<u32>>, text: &[u32], slots: usize,
+) -> Vec<Vec<usize>>
+    requires flags { specs.Flags prog.now sorted.now }
+    requires filter { specs.FilterOk prog.now filt.now }
+    ensures all { result ≡ specs.all_groups prog.now text.now slots }
+{
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    let mut at: usize = 0;
+    let mut last: usize = usize::MAX;
+    let mut fuel: usize = text.len().saturating_mul(2).saturating_add(3);
+    while fuel > 0 {
+        fuel -= 1;
+        if at > text.len() {
+            break;
+        }
+        let found = match pike_groups_with(prog, sorted, filt, text, at, slots) {
+            Some(f) => f,
+            None => break,
+        };
+        let s = match found.get(0) {
+            Some(v) => *v,
+            None => break,
+        };
+        let e = match found.get(1) {
+            Some(v) => *v,
+            None => break,
+        };
+        if s == e && e == last {
+            at += 1;
+            continue;
+        }
+        out.push(found);
+        last = e;
+        at = e;
+    }
+    out
+}
+
+/// The spans of the same matches, as positions of characters: the first two slots of each of `specs.all_groups`.
+pub fn spans_iter(
+    prog: &[Inst], sorted: &[bool], filt: &Option<Vec<u32>>, text: &[u32], slots: usize,
+) -> Vec<(usize, usize)>
+    requires flags { specs.Flags prog.now sorted.now }
+    requires filter { specs.FilterOk prog.now filt.now }
+    ensures all { result ≡ map specs.span_of (specs.all_groups prog.now text.now slots) }
+{
+    let all = groups_iter(prog, sorted, filt, text, slots);
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for g in all.iter() {
+        let s = match g.get(0) {
+            Some(v) => *v,
+            None => 0,
+        };
+        let e = match g.get(1) {
+            Some(v) => *v,
+            None => 0,
+        };
+        out.push((s, e));
+    }
+    out
 }
 
 /// The groups of the leftmost-first match of `pattern` in `text`, as positions of characters: `slots` numbers, two for
