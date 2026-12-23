@@ -49,14 +49,17 @@
 > that the PikeVM's match is a match, that none starts earlier, that it finds one whenever one exists, and that its end
 > is the leftmost-first one, the end of the first way through the graph in the order of preference; that the groups
 > are those of the same way; that it adds at most (length + 1) × (size + 3) threads; that searching a class by halves
-> gives what a scan gives; and that no function of the library panics.
+> gives what a scan gives; that the prefilter skips no position where a match begins; that `find_iter` and
+> `captures_iter` go through the matches that do not overlap, from left to right, as positions of characters; and that
+> no function of the library panics.
 > **Only tested:** the parser, which reads the syntax of regex-syntax with the flags `i`, `m`, `s`, `U`, `x`, `R` and
 > `u`, classes with `&&`, `--` and `~~`, ASCII and Unicode classes, case folding, `\b` and its kinds, named groups and
-> counted repetitions; the byte offsets of `captures`; and the steps of `find_iter` and `captures_iter`. They are
-> compared with the crate in every case that it runs.
+> counted repetitions; the byte offsets of matches and groups; and that the bound on the steps of
+> `find_iter` and `captures_iter` is never reached. They are compared with the crate in every case that it runs.
 > **Missing:** byte patterns (`regex::bytes`), binary Unicode properties such as `\p{Alphabetic}`, script extensions,
-> word and sentence breaks, sets of patterns, and the crate's faster engines. It is 1.2 to 1.7 times as slow as the
-> crate's own PikeVM, `\w` included, and far slower than `regex::Regex`. The [whole list](#what-is-missing) is below.
+> word and sentence breaks, sets of patterns, and the crate's faster engines. Where any position can begin a match it
+> is 1.3 to 1.8 times as slow as the crate's own PikeVM, `\w` included; where the prefilter skips, 3 to 12 times as
+> fast. It is far slower than `regex::Regex`. The [whole list](#what-is-missing) is below.
 
 A regular expression decides which logs get flagged, which input a server lets through, and what a tool replaces in a
 file. Rust's `regex` crate picks one of several engines for each search. The slowest of them, the PikeVM, works for
@@ -87,9 +90,11 @@ assert!(re.find("no pairs").is_none());
 | Its end is the leftmost-first one: that of the first way through the graph, in the order of preference | **Proved** |
 | Its groups are those of that first way: where it last passed each group's start and end | **Proved** |
 | It adds at most (length + 1) × (size + 3) threads | **Proved** |
+| The starts that it skips by the first characters of a match have no match | **Proved** |
+| `captures_iter` and `find_iter` follow the rule written in the specification for matches that do not overlap | **Proved**, in positions of characters |
 | No function panics, the parser included | **Proved**, for every input |
 | The parser reads a pattern as regex-syntax does, and the matches and groups are the crate's | **Tested**: the same in all 90,529 cases that both take, 0 different |
-| It runs in 1.2 to 1.7 times the time of the crate's PikeVM, and compiles a pattern 16 times as fast | **Measured**, on one machine |
+| It runs in 1.3 to 1.8 times the time of the crate's PikeVM where any position can begin a match, 3 to 12 times faster where the prefilter skips, and compiles a pattern 15 times as fast | **Measured**, on one machine |
 
 **Related work.** [coilregex](https://github.com/iluebbe/coilregex/tree/c6cdef8e777c164b07524ace4cc43a5144d85040/coilregex)
 is a proved regular expression engine in Rattle, for bytes, with leftmost-longest matches and a small syntax.
@@ -233,7 +238,7 @@ pub fn find_chars(pattern: &Node, text: &[u32]) -> Option<(Option<(usize, usize)
     }
 ```
 
-`is_match_chars` is true exactly if some span matches. `Regex::find` and `Regex::is_match` run the same PikeVM on the
+`is_match_chars` is true exactly if some span matches. `Regex::find` and `Regex::is_match` run the same PikeVM, with the prefilter below, on the
 program that `compile` gave, and turn positions of characters into byte offsets.
 
 **The PikeVM picks the crate's end.** One more clause of `find_chars` says which match it gives:
@@ -267,7 +272,7 @@ A slot that the first way never set is `usize::MAX`. `add_groups` follows the wa
 slots: a `Save` notes the old value on the stack and sets the new one, and the old value is put back when the stack
 comes to it, so each way sees exactly the slots that its own path set. The proof keeps, for each frame on the stack,
 the slots that its way will see, and shows that whether a way ends does not depend on the slots: that is why marking a
-point once a position stays right with groups. `Regex::captures` and `captures_iter` call `pike_groups`, and with it
+point once a position stays right with groups. `Regex::captures` and `captures_iter` call `pike_groups` (through `pike_groups_with`, below), and with it
 `find_iter`.
 
 **A large class is searched by halves.** `sorted_classes` marks the classes whose ranges are in order and apart, and
@@ -275,6 +280,25 @@ is proved to mark only those. The PikeVM searches a marked class by halving (`in
 what the scan from the start (`in_ranges`) gives for such a list. `Regex::new` marks the classes once. The parser
 sorts and joins the ranges of every class it builds; a tree built by hand may have a class out of order, which is then
 scanned.
+
+**All the matches are those of a rule.** `all_groups` in the specification states how `captures_iter` goes on: the
+first search starts at 0; after a match that ends at `e`, the next starts at `e`; an empty match at `e` right after
+that match is skipped, and the search starts at `e + 1`. Each search is `first_groups`. `groups_iter` is proved to
+give exactly that list, and `spans_iter` the first two slots of each, in positions of characters. `captures_iter` and
+`find_iter` turn them into byte offsets. The rule counts its steps, two for each position and three more; a step
+either moves on or skips one empty match, so no text uses them up, but that is tested, not proved.
+
+**Starts that no match can have are skipped.** `start_filter` reads the program once: it finds the points that the
+start reaches without reading (`start_points`), and if none of them is the end, it joins the classes of those that
+read into one list of ranges, at most four. Each match must begin with a character of that list. Its contract says so
+in terms of the program (`specs.FilterOk`): every point reached from the start before a read is in a closed set, none
+is the end, and each one that reads wants a character of the list. While the PikeVM has no threads and has found
+nothing, `jump` moves its position to the next character of the list, eight characters at a time where it can (with
+the safe `Simd::from_slice`, as [memchr-rattle](https://github.com/jiayaoqijia/memchr-rattle) loads its bytes) and one
+at a time at the end. `jump` is proved to skip only characters outside the list, and two lemmas carry that to the
+answers: from such a position no way of `first_match`'s search ends (`starts_skip`), and no walk of the graph ends a
+match or passes the next position (`walk_miss`). So both PikeVMs keep every contract they had, and `Regex` builds the
+filter once, in `new`.
 
 **Nothing panics.** The library's root says `#![never_panics]`, so this is proved of every function, also of the parser
 and of `Regex`. That every call ends is not proved.
@@ -287,7 +311,7 @@ that covers.
 | Part | How |
 |:--|:--|
 | The parser, and the refusals | Its tree gives the crate's answers on every case, and it refuses what the crate refuses |
-| Byte offsets, and the rule for an empty match right after another | `captures_iter` agrees with the crate's on every group of every match |
+| Byte offsets, and that the rule for an empty match right after another is the crate's | `captures_iter` agrees with the crate's on every group of every match |
 | That `Regex` passes a pattern's program and number of slots to the proved functions | The same comparison |
 
 ### What the proofs rest on
@@ -346,9 +370,15 @@ them, and `Regex` turns positions into byte offsets.
 | `groups_chars(&Node, &[u32], usize)` | The groups of the leftmost-first match | Proved |
 | `pike_groups(&[Inst], &[bool], &[u32], usize, usize)` | The PikeVM with groups, from a start | Proved |
 | `sorted_classes(&[Inst])` | Which classes have their ranges in order, for `pike_with` | Proved |
+| `groups_iter(&[Inst], &[bool], &Option<Vec<u32>>, &[u32], usize)` | The matches that do not overlap, with their groups (`all_groups`) | Proved |
+| `spans_iter(…)`, the same arguments | Their spans | Proved |
+| `start_filter(&[Inst])` | The characters that every match begins with, if there are few | Proved |
+| `pike_with_filter(&[Inst], &[bool], &Option<Vec<u32>>, &[u32])` | `pike_with`, skipping the starts that the filter rules out | Proved |
+| `pike_groups_with(&[Inst], &[bool], &Option<Vec<u32>>, &[u32], usize, usize)` | `pike_groups`, the same way | Proved |
 | `Regex::new(&str)` | Parses and compiles a pattern | Never panics; the rest tested |
-| `Regex::is_match`, `Regex::find` | As above, on `&str`, with byte offsets | Run `pike`; the offsets tested |
-| `Regex::captures`, `captures_iter`, `find_iter` | Matches with groups, and all of them | Run `pike_groups`; the offsets and the iteration tested |
+| `Regex::is_match`, `Regex::find` | As above, on `&str`, with byte offsets | Run `pike_with_filter`; the offsets tested |
+| `Regex::captures` | The first match with its groups | Runs `pike_groups_with`; the offsets tested |
+| `Regex::captures_iter`, `find_iter` | All the matches that do not overlap, with and without groups | Run `groups_iter` and `spans_iter`; the offsets tested |
 | `Regex::captures_len`, `group_index` | The number of groups, and the number of a name | Tested |
 | `parse::parse(&[u32])` | The tree of a pattern, and the names of its groups | Never panics; the rest tested |
 
@@ -360,7 +390,8 @@ them, and `Regex` turns positions into byte offsets.
   `\p{Emoji}`, script extensions, ages, and grapheme, word and sentence breaks. Such a pattern is refused.
 - **Sets of patterns**, anchored searches, searches within bounds, other match kinds, and the crate's size limits,
   which differ: here a program may have up to 500,000 points.
-- **The faster engines**: literal prefilters, the one-pass DFA, the lazy DFA and the backtracker. There is room for
+- **The faster engines**: prefilters on literals (only the first characters are filtered here), the one-pass DFA,
+  the lazy DFA and the backtracker. There is room for
   them in front of the PikeVM, which stays the reference.
 - **Octal escapes, `\Q…\E`, look-around and backreferences**, as in the crate, are refused.
 
@@ -444,34 +475,36 @@ Against the crate's PikeVM, the engine that this one follows, `regex_automata::n
 
 | Search | This crate | Rust | Rust with AVX2 |
 |:--|--:|--:|--:|
-| `[a-z]+ing` | 3.71 | 2.68 | 2.65 |
-| `\b\w+\b` | 7.56 | 4.88 | 4.88 |
-| `[0-9]+` | 1.92 | 1.65 | 1.59 |
-| `(\w+)@(\w+)\.com`, with groups | 4.96 | 3.69 | 3.57 |
-| `(?i)fox\|dog` | 3.52 | 2.70 | 2.70 |
-| `Sherlock\|Holmes`, no match | 2.36 | 1.40 | 1.36 |
-| compile a pattern with `\d{4}`, `\p{Greek}` and `\w` | 0.024 | 0.389 | 0.389 |
+| `[a-z]+ing` | 5.08 | 3.97 | 3.89 |
+| `\b\w+\b` | 12.17 | 6.84 | 7.34 |
+| `[0-9]+` | 0.369 | 2.37 | 2.38 |
+| `(\w+)@(\w+)\.com`, with groups | 6.97 | 4.52 | 4.99 |
+| `(?i)fox\|dog` | 1.33 | 3.97 | 4.28 |
+| `Sherlock\|Holmes`, no match | 0.184 | 2.21 | 2.30 |
+| compile a pattern with `\d{4}`, `\p{Greek}` and `\w` | 0.040 | 0.613 | 0.614 |
 
 Against `regex::Regex`, which picks a faster engine where it can:
 
 | Search | This crate | Rust | Rust with AVX2 |
 |:--|--:|--:|--:|
-| `[a-z]+ing` | 3.71 | 0.298 | 0.298 |
-| `\b\w+\b` | 7.56 | 2.55 | 2.58 |
-| `[0-9]+` | 1.92 | 0.038 | 0.038 |
-| `(\w+)@(\w+)\.com`, with groups | 4.96 | 0.019 | 0.019 |
-| `(?i)fox\|dog` | 3.52 | 0.063 | 0.063 |
-| `Sherlock\|Holmes`, no match | 2.36 | 0.005 | 0.005 |
-| compile the same pattern | 0.024 | 0.734 | 0.730 |
+| `[a-z]+ing` | 5.08 | 0.371 | 0.404 |
+| `\b\w+\b` | 12.17 | 4.61 | 4.57 |
+| `[0-9]+` | 0.369 | 0.056 | 0.057 |
+| `(\w+)@(\w+)\.com`, with groups | 6.97 | 0.031 | 0.030 |
+| `(?i)fox\|dog` | 1.33 | 0.103 | 0.103 |
+| `Sherlock\|Holmes`, no match | 0.184 | 0.012 | 0.011 |
+| compile the same pattern | 0.040 | 1.140 | 1.136 |
 
-Measured on an Intel Xeon at 2.2 GHz, with the three programs taking turns. Each number is the least of 15 runs. A
-class is a list of ranges, and `\w` has 796 of them; when its ranges are in order, as the parser makes every class,
-the PikeVM searches it by halves, in about ten steps. The crate compiles a class into a small automaton over
-bytes instead, which is why compiling is faster here.
+Measured on an Intel Xeon at 2.2 GHz, on a busy machine, with the programs taking turns in 15 rounds. Each number is
+the least of the 15. A class is a list of ranges, and `\w` has 796 of them; when its ranges are in order, as the
+parser makes every class, the PikeVM searches it by halves, in about ten steps. The crate compiles a class into a small
+automaton over bytes instead, which is why compiling is faster here.
 
-These times are of the version before the groups were proved, measured on a quiet machine. Every search of `Regex`
-now runs `pike_groups`; on a busy machine, with both versions taking turns in 15 rounds, it was within 3% of the
-earlier one in every row.
+The last three searches are fast because of the prefilter, proved in [Formal verification](#formal-verification): no match can start at a character that no
+first step takes, so the search jumps over those, 8 characters at a time. In the first three rows every letter or
+every word character can start a match, and the filter is off or skips little. Without the 8-character scan, with
+the same filter tested one character at a time, the rows took 5.10, 11.89, 0.655, 6.86, 1.68 and 0.546 ms: the scan
+makes `[0-9]+` 1.8 times, `(?i)fox|dog` 1.3 times and `Sherlock|Holmes` 3 times as fast.
 
 `cargo run --release --manifest-path bench/rust/Cargo.toml --bin meta` (or `--bin pikevm`) and `bazel run //bench`
 time the same source, [`bench/src/times.rs`](bench/src/times.rs).

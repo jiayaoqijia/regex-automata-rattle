@@ -1,17 +1,18 @@
 -- Copyright 2026 The regex-automata-rattle Authors
 -- SPDX-License-Identifier: GPL-3.0-only
 
-from RattleGenerated.Prelude use ThisTarget
+from RattleGenerated.Prelude use ThisTarget, false, true
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
-from Rattle.regex_automata.crate.given use impl-Node-emit_chain-given, impl-Node-emit_copies-given, in_ranges-given, is_sorted-given, in_sorted-given, sorted_classes-given, add-given, pike_with-given, slots_of-given, load_slots-given, reset_slots-given, append_slots-given, add_groups-given,
-    pike_groups-given
-from Rattle.regex_automata.specs use unset_slot, AddGList, AddGPrio, LoopKG, ScanG, AddPrio, Flags, KPrio, ScanPrio, InPair, sorted, AddInv, LoopK, ScanInv, in_ranges as within, chain, copies, entry, limit, points, size
-from std.List use ◌++◌
-from native.List use drop, length, replicate, take
+from Rattle.regex_automata.crate.given use impl-Node-emit_chain-given, impl-Node-emit_copies-given, in_ranges-given, is_sorted-given, in_sorted-given, sorted_classes-given, add-given, pike_with_filter-given, slots_of-given, start_points-given, append_ranges-given, start_filter-given, block_hits-given, groups_iter-given, spans_iter-given, jump-given, pike_groups_with-given, load_slots-given, reset_slots-given, append_slots-given, add_groups-given
+from Rattle.regex_automata.specs use all_groups, span_of, iter_g, OkAt, Shut, ShutCov, covered, seen, unset_slot, AddGList, AddGPrio, LoopKG, ScanG, AddPrio, Flags, KPrio, ScanPrio, InPair, sorted, AddInv, LoopK, ScanInv, in_ranges as within, chain, copies, entry, limit, points, size
+from std.List use map, ◌++◌
+from native.List use drop, get_or, length, replicate, take
 from std.Path use ◌≡◌
 from std.Logic use ◌⊎◌
+from Rattle.regex_automata.types use Match
+from Rattle.core.specs.Numbers.Simd use bools
 
 abbrev pub impl-Node-emit_copies {𝓁} : impl-Node-emit_copies-given {𝓁, _}
 impl-Node-emit_copies = record {
@@ -69,8 +70,8 @@ add = record {
       now.marks.old now.pcs.old now.starts.old now.stack.old;
 }
 
-abbrev pub pike_with {𝓁} : pike_with-given {𝓁, _}
-pike_with = record {
+abbrev pub pike_with_filter {𝓁} : pike_with_filter-given {𝓁, _}
+pike_with_filter = record {
   scan = λ now. ScanInv now.args.prog.now now.args.text.now now.at now.marks now.cur now.cur_s now.nxt now.nxt_s now.stack
     now.found now.steps
     × ScanPrio now.args.prog.now now.args.text.now now.at now.cur now.cur_s now.found;
@@ -109,10 +110,54 @@ add_groups = record {
       now.args.scratch.old now.marks.old now.pcs.old now.sls.old now.scratch.old now.stack.old;
 }
 
-abbrev pub pike_groups {𝓁} : pike_groups-given {𝓁, _}
-pike_groups = record {
+abbrev pub pike_groups_with {𝓁} : pike_groups_with-given {𝓁, _}
+pike_groups_with = record {
   scan = λ now. ScanG now.args.prog.now now.args.text.now now.args.from now.at now.marks now.cur now.cur_sl now.nxt
     now.nxt_sl now.stack now.found now.args.slots;
   loop-k = λ now. LoopKG now.args.prog.now now.args.text.now now.args.from now.at now.k now.marks now.cur now.cur_sl
     now.nxt now.nxt_sl now.stack now.found now.args.slots;
+}
+
+abbrev pub start_points {𝓁} : start_points-given {𝓁, _}
+start_points = record {
+  loop-stack = λ now. (length now.reach ≡ length now.args.prog.now) × ShutCov now.args.prog.now now.reach now.stack
+    × covered now.args.prog.now now.reach now.stack 0 × (now.n ≡ length now.args.prog.now);
+}
+
+abbrev pub append_ranges {𝓁} : append_ranges-given {𝓁, _}
+append_ranges = record {
+  loop-i = λ now. (now.i ≤ length now.args.r.now) × (now.out.old ≡ now.args.out.old ++ take now.i now.args.r.now);
+}
+
+abbrev pub start_filter {𝓁} : start_filter-given {𝓁, _}
+start_filter = record {
+  loop-p = λ now. (now.p ≤ length now.args.prog.now) × (length now.reach ≡ length now.args.prog.now)
+    × Shut now.args.prog.now now.reach × seen now.args.prog.now now.reach 0
+    × ((k : ℕ) × (length now.out ≡ 2 * k))
+    × ((q : ℕ) → q < now.p → get_or now.reach q false ≡ true → OkAt now.out (get_or now.args.prog.now q Match));
+}
+
+abbrev pub groups_iter {𝓁} : groups_iter-given {𝓁, _}
+groups_iter = record {
+  loop-fuel = λ now. now.out ++ iter_g now.fuel now.args.prog.now now.args.text.now now.args.slots now.at now.last
+    ≡ all_groups now.args.prog.now now.args.text.now now.args.slots;
+}
+
+abbrev pub spans_iter {𝓁} : spans_iter-given {𝓁, _}
+spans_iter = record {
+  loop-g = λ now. now.out ++ map span_of now.g-iterator ≡ map span_of now.all;
+}
+
+abbrev pub block_hits {𝓁} : block_hits-given {𝓁, _}
+block_hits = record {
+  loop-i = λ now. (now.i ≤ length now.args.f.now) × ((k : ℕ) × (now.i ≡ 2 * k)) × (length (bools now.acc) ≡ 8)
+    × ((j : ℕ) → j < 8 → get_or (bools now.acc) j false ≡ within (take now.i now.args.f.now) (get_or now.lanes j 0));
+}
+
+abbrev pub jump {𝓁} : jump-given {𝓁, _}
+jump = record {
+  blocks = λ now. (now.args.at ≤ now.p) × (now.p ≤ length now.args.text.now)
+    × ((q : ℕ) → now.args.at ≤ q → q < now.p → within now.f.now (get_or now.args.text.now q 0) ≡ false);
+  loop-p = λ now. (now.args.at ≤ now.p) × (now.p ≤ length now.args.text.now)
+    × ((q : ℕ) → now.args.at ≤ q → q < now.p → within now.f.now (get_or now.args.text.now q 0) ≡ false);
 }

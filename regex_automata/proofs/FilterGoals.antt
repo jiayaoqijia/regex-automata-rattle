@@ -1,0 +1,572 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The goals of the prefilter: `start_points`, `append_ranges`, `start_filter` and `jump`, and the scan's jump.
+
+from RattleGenerated.Prelude use ThisTarget, inl, inr, ◌≡◌
+mod FilterGoals ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌/◌, ◌%◌
+from std.Logic use ◌⊎◌, ◌≢◌
+from RattleGenerated.Prelude use None, Option, Some, ⊤
+from Rattle.regex_automata.specs use
+    FilterOk, GroupList, MarksBelow, NextCov, NextIn, OkAt, ScanG, Shut, ShutCov, StartClosed, covered, first_groups, has,
+    in_ranges, in_ranges as within, later_g, orelse, seen, starts_g, value_g
+from Rattle.regex_automata.crate.proofs.Filter use starts_skip
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from Rattle.regex_automata.types use Char, Check, Frame, Inst, Match, Save, Split
+from Rattle.regex_automata.crate.needs use
+    append_ranges-loop-i-preserved-goal, append_ranges-returns-goal, jump-loop-p-preserved-goal,
+    start_points-loop-stack-init-goal, start_points-loop-stack-preserved-goal, start_points-loop-stack-preserved-2-goal,
+    start_points-loop-stack-preserved-3-goal, start_filter-loop-p-preserved-goal, block_hits-loop-i-init-goal,
+    block_hits-loop-i-preserved-goal, block_hits-returns-goal, jump-blocks-preserved-goal
+from Rattle.core.specs.Numbers.Simd use bools
+from Rattle.core.specs.Lemmas.Numbers.Simd use none_set
+from std.List use zip_with
+from native.List use length-append, lengths, elements, take-nil
+from Rattle.regex_automata.crate.proofs.Add use elem_inst
+from Rattle.regex_automata.crate.proofs.AddGroups use pop_split_a
+from Rattle.regex_automata.crate.proofs.Filter use in_ranges_app
+from Rattle.regex_automata.crate.proofs.Sizes use elem_get
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+from native.List use
+    get_elem?, get_or, get_or-eq_default, get_or-replicate, get_or-set-ne, get_or-set_same, length, length-replicate, length-set,
+    replicate, set, take, take-length
+from native.Bool use eqb, leb
+from std.Bool use ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- ---- `append_ranges`
+
+pub append_ranges-loop-i-preserved {𝓁} : append_ranges-loop-i-preserved-goal {𝓁}
+append_ranges-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let i = known.loop-i.i in
+    let r = known.args.r.now in
+    let lt : i < length r = subst (λ n. i < n) known.len.ensures.value known.loop-i-test.is in
+    let step : take (i + 1) r ≡ take i r ++ [ known.element-r.value ] = take_next r i known.element-r.is in
+    (omega (inv.0, lt, known.i.is),
+     known.push.ensures.value ∙ ap (λ o. o ++ [ known.element-r.value ]) inv.1
+       ∙ append_assoc known.args.out.old (take i r) [ known.element-r.value ]
+       ∙ ap (λ t. known.args.out.old ++ t) (sym step ∙ ap (λ n. take n r) (sym known.i.is)))
+
+pub append_ranges-returns {𝓁} : append_ranges-returns-goal {𝓁}
+append_ranges-returns known =
+    let inv = known.loop-i.invariant in
+    let i = known.loop-i.i in
+    let r = known.args.r.now in
+    let ie : i ≡ length r = omega (inv.0, known.loop-i-test.is, known.len.ensures.value) in
+    known.end-out ∙ inv.1 ∙ ap (λ n. known.args.out.old ++ take n r) ie ∙ ap (λ t. known.args.out.old ++ t) (take-length r)
+
+-- ---- The scan's jump
+
+pub g_jump_some : (prog : List Inst) (text : List ℕ) (from at at2 : ℕ) (marks nxt nxt_sl : List ℕ) (stack : List Frame)
+    (n : ℕ) (f : List ℕ) (reach : List Bool) → StartClosed prog reach f → seen prog reach 0
+    → ScanG prog text from at marks [] [] nxt nxt_sl stack None n → at ≤ at2 → at2 ≤ length text
+    → ((q : ℕ) → at ≤ q → q < at2 → in_ranges f (get_or text q 0) ≡ false)
+    → ScanG prog text from at2 marks [] [] nxt nxt_sl stack None n
+g_jump_some prog text from at at2 marks nxt nxt_sl stack n f reach cl s0 h le le2 miss =
+    let sk = starts_skip prog reach f text n cl s0 (at2 - at) at at2 omega le2 miss in
+    let cases : (at ≡ at2) ⊎ (at < at2) = omega in
+    let gl : GroupList prog text at2 marks [] [] n =
+      elim cases [
+        | inl e ↦ subst (λ i. GroupList prog text i marks [] [] n) e h.2
+        | inr lt ↦
+          (h.2.0, h.2.1, (λ q. omega (h.2.2 q)), (λ z lz. absurd (omega (lz))), (λ x lx mx li. absurd (omega (h.2.2 x, mx))),
+           (λ x lx mx y ly fo. absurd (omega (h.2.2 x, mx))))
+      ] in
+    (omega (h.0), le2, gl, h.3, h.4, h.5, h.6 ∙ sk)
+
+pub g_jump : (prog : List Inst) (text : List ℕ) (from at at2 : ℕ) (marks nxt nxt_sl : List ℕ) (stack : List Frame)
+    (n : ℕ) (filt : Option (List ℕ)) → FilterOk prog filt
+    → ScanG prog text from at marks [] [] nxt nxt_sl stack None n → at ≤ at2 → at2 ≤ length text
+    → (filt ≡ None → at2 ≡ at)
+    → ((f : List ℕ) → filt ≡ Some f → (q : ℕ) → at ≤ q → q < at2 → in_ranges f (get_or text q 0) ≡ false)
+    → ScanG prog text from at2 marks [] [] nxt nxt_sl stack None n
+g_jump prog text from at at2 marks nxt nxt_sl stack n None ok h le le2 en miss =
+    subst (λ i. ScanG prog text from i marks [] [] nxt nxt_sl stack None n) (sym (en refl)) h
+g_jump prog text from at at2 marks nxt nxt_sl stack n (Some f) ok h le le2 en miss =
+    g_jump_some prog text from at at2 marks nxt nxt_sl stack n f ok.0 ok.1 ok.2 h le le2 (miss f refl)
+
+-- ---- `jump`
+
+pub jump-loop-p-preserved {𝓁} : jump-loop-p-preserved-goal {𝓁}
+jump-loop-p-preserved known =
+    let inv = known.loop-p.invariant in
+    let p = known.loop-p.p in
+    let text = known.args.text.now in
+    let f = known.in-Some.field-0 in
+    let et : get_or text p 0 ≡ known.element-text.value = elem_get text p known.element-text.value known.element-text.is in
+    let miss : in_ranges f (get_or text p 0) ≡ false =
+      ap (in_ranges f) et ∙ ap (λ r. in_ranges r known.element-text.value) (sym known.as_slice-in-Some.ensures.value)
+        ∙ sym known.in_ranges.ensures.value ∙ known.if-in_ranges.is in
+    (omega (inv.0, known.p.is), omega (known.loop-p-test.is, known.len.ensures.value, known.p.is),
+     λ q a b.
+       let cases : (q < p) ⊎ (q ≡ p) = omega (b, known.p.is) in
+       elim cases [
+         | inl lt ↦ inv.2 q a lt
+         | inr e ↦ subst (λ i. in_ranges f (get_or text i 0) ≡ false) (sym e) miss
+       ])
+
+-- ---- `start_points`
+
+pub or_assoc3 : (a b d : Bool) → (a || (b || d)) ≡ ((a || b) || d)
+or_assoc3 true b d = refl
+or_assoc3 false b d = refl
+
+pub or_split : (a b : Bool) → (a || b) ≡ true → (a ≡ true) ⊎ (b ≡ true)
+or_split true b e = inl refl
+or_split false b e = inr e
+
+pub or_r : (a b : Bool) → b ≡ true → (a || b) ≡ true
+or_r true b e = refl
+or_r false b e = e
+
+pub or_l : (a b : Bool) → a ≡ true → (a || b) ≡ true
+or_l a b e = ap (λ x. x || b) e
+
+pub has_app : (a b : List ℕ) (y : ℕ) → has (a ++ b) y ≡ (has a y || has b y)
+has_app [] b y = refl
+has_app (x ∷ a) b y = ap (λ t. eqb y x || t) (has_app a b y) ∙ or_assoc3 (eqb y x) (has a y) (has b y)
+
+pub has_one : (p y : ℕ) → has [ p ] y ≡ true → y ≡ p
+has_one p y e = elim (or_split (eqb y p) false e) [ inl a ↦ grind | inr b ↦ absurd (f_t_b b) ]
+  where
+    f_t_b : false ≡ true → ⊥
+    f_t_b e2 = absurd (omega (ap {B = ℕ} (λ b. cond b 1 0) e2))
+
+pub has_last : (rest : List ℕ) (p : ℕ) → has (rest ++ [ p ]) p ≡ true
+has_last rest p = has_app rest [ p ] p ∙ or_r (has rest p) (has [ p ] p) (let e : eqb p p ≡ true = grind in or_l (eqb p p) false e)
+
+pub has_more : (rest more : List ℕ) (y : ℕ) → has rest y ≡ true → has (rest ++ more) y ≡ true
+has_more rest more y e = has_app rest more y ∙ or_l (has rest y) (has more y) e
+
+pub has_in_more : (rest more : List ℕ) (y : ℕ) → has more y ≡ true → has (rest ++ more) y ≡ true
+has_in_more rest more y e = has_app rest more y ∙ or_r (has rest y) (has more y) e
+
+-- A point that the popped one stood for is seen.
+pub cov_drop : (prog : List Inst) (reach : List Bool) (rest : List ℕ) (p y : ℕ) → seen prog reach p
+    → covered prog reach (rest ++ [ p ]) y → covered prog reach rest y
+cov_drop prog reach rest p y sp c =
+    elim c [
+      | inl s ↦ inl s
+      | inr h ↦
+        elim (or_split (has rest y) (has [ p ] y) (sym (has_app rest [ p ] y) ∙ h)) [
+          | inl a ↦ inr a
+          | inr b ↦ inl (subst (λ q. seen prog reach q) (sym (has_one p y b)) sp)
+        ]
+    ]
+
+pub seen_set : (prog : List Inst) (reach : List Bool) (p y : ℕ) → p < length reach → seen prog reach y
+    → seen prog (set reach p true) y
+seen_set prog reach p y lp s ly =
+    let cases : (p ≡ y) ⊎ (p ≢ y) = grind in
+    elim cases [
+      | inl e ↦ subst (λ q. get_or (set reach p true) q false ≡ true) e (get_or-set_same reach p true false lp)
+      | inr ne ↦ get_or-set-ne reach p y true false ne ∙ s ly
+    ]
+
+pub seen_mark : (prog : List Inst) (reach : List Bool) (p : ℕ) → p < length reach → seen prog (set reach p true) p
+seen_mark prog reach p lp lq = get_or-set_same reach p true false lp
+
+-- Marking the popped point, and pushing more.
+pub cov_mark : (prog : List Inst) (reach : List Bool) (rest more : List ℕ) (p y : ℕ) → p < length reach
+    → covered prog reach (rest ++ [ p ]) y → covered prog (set reach p true) (rest ++ more) y
+cov_mark prog reach rest more p y lp c =
+    elim c [
+      | inl s ↦ inl (seen_set prog reach p y lp s)
+      | inr h ↦
+        elim (or_split (has rest y) (has [ p ] y) (sym (has_app rest [ p ] y) ∙ h)) [
+          | inl a ↦ inr (has_more rest more y a)
+          | inr b ↦ inl (subst (λ q. seen prog (set reach p true) q) (sym (has_one p y b)) (seen_mark prog reach p lp))
+        ]
+    ]
+
+pub nextcov_map : (prog : List Inst) (r1 r2 : List Bool) (s1 s2 : List ℕ) (x : Inst)
+    → ((y : ℕ) → covered prog r1 s1 y → covered prog r2 s2 y) → NextCov prog r1 s1 x → NextCov prog r2 s2 x
+nextcov_map prog r1 r2 s1 s2 (Char r nx) m h = tt
+nextcov_map prog r1 r2 s1 s2 (Check k nx) m h = m nx h
+nextcov_map prog r1 r2 s1 s2 (Split a b) m h = (m a h.0, m b h.1)
+nextcov_map prog r1 r2 s1 s2 (Save g nx) m h = m nx h
+nextcov_map prog r1 r2 s1 s2 Match m h = tt
+
+-- An empty stack: covered is seen.
+pub cov_empty : (prog : List Inst) (reach : List Bool) (y : ℕ) → covered prog reach [] y → seen prog reach y
+cov_empty prog reach y c = elim c [ inl s ↦ s | inr h ↦ absurd (f_t2 h) ]
+  where
+    f_t2 : false ≡ true → ⊥
+    f_t2 e2 = absurd (omega (ap {B = ℕ} (λ b. cond b 1 0) e2))
+
+pub next_of_cov : (prog : List Inst) (reach : List Bool) (x : Inst) → NextCov prog reach [] x → NextIn prog reach x
+next_of_cov prog reach (Char r nx) h = tt
+next_of_cov prog reach (Check k nx) h = cov_empty prog reach nx h
+next_of_cov prog reach (Split a b) h = (cov_empty prog reach a h.0, cov_empty prog reach b h.1)
+next_of_cov prog reach (Save g nx) h = cov_empty prog reach nx h
+next_of_cov prog reach Match h = tt
+
+-- ---- `start_filter`
+
+pub okat_mono : (f g : List ℕ) (x : Inst) → ((c : ℕ) → in_ranges f c ≡ true → in_ranges g c ≡ true) → OkAt f x → OkAt g x
+okat_mono f g (Char r nx) m h = λ c e. m c (h c e)
+okat_mono f g (Check k nx) m h = tt
+okat_mono f g (Split a b) m h = tt
+okat_mono f g (Save s nx) m h = tt
+okat_mono f g Match m h = h
+
+pub elem_b : (xs : List Bool) (k : ℕ) (v : Bool) → get_elem? xs k ≡ Some v → get_or xs k false ≡ v
+elem_b [] k v e = absurd (subst (λ o. elim o [ None ↦ ⊤ | Some _ ↦ ⊥ ]) e tt)
+elem_b (x ∷ xs) zero v e = ap (λ o. elim o [ None ↦ x | Some w ↦ w ]) e
+elem_b (x ∷ xs) (suc k) v e = elem_b xs k v e
+
+-- ---- The steps of `start_points`
+
+pub rep_false : (n p : ℕ) → get_or (replicate n false) p false ≡ false
+rep_false n p =
+    let cases : (p < n) ⊎ (n ≤ p) = omega in
+    elim cases [
+      | inl lt ↦ get_or-replicate false false {i = p} n lt
+      | inr ge ↦ get_or-eq_default (replicate n false) false (rw (length-replicate n false) ge)
+    ]
+
+pub ft : false ≡ true → ⊥
+ft e = absurd (omega (ap {B = ℕ} (λ b. cond b 1 0) e))
+
+abbrev pub SPInv : (prog : List Inst) (reach : List Bool) (stack : List ℕ) (n : ℕ) → Type 0
+SPInv prog reach stack n =
+    (length reach ≡ length prog) × ShutCov prog reach stack × covered prog reach stack 0 × (n ≡ length prog)
+
+pub drop_step : (prog : List Inst) (reach : List Bool) (rest : List ℕ) (p n : ℕ) → SPInv prog reach (rest ++ [ p ]) n
+    → seen prog reach p → SPInv prog reach rest n
+drop_step prog reach rest p n h sp =
+    (h.0,
+     (λ q lq mq. nextcov_map prog reach reach (rest ++ [ p ]) rest (get_or prog q Match)
+        (λ y cy. cov_drop prog reach rest p y sp cy) (h.1 q lq mq)),
+     cov_drop prog reach rest p 0 sp h.2, h.3)
+
+pub mark_step : (prog : List Inst) (reach : List Bool) (rest more : List ℕ) (p n : ℕ) → SPInv prog reach (rest ++ [ p ]) n
+    → p < n → NextCov prog (set reach p true) (rest ++ more) (get_or prog p Match)
+    → SPInv prog (set reach p true) (rest ++ more) n
+mark_step prog reach rest more p n h lp here =
+    let lr : p < length reach = omega (h.0, h.3, lp) in
+    (length-set reach p true ∙ h.0,
+     (λ q lq mq.
+       let cases : (p ≡ q) ⊎ (p ≢ q) = grind in
+       elim cases [
+         | inl e ↦ subst (λ y. NextCov prog (set reach p true) (rest ++ more) (get_or prog y Match)) e here
+         | inr ne ↦
+           let mq0 : get_or reach q false ≡ true = sym (get_or-set-ne reach p q true false ne) ∙ mq in
+           nextcov_map prog reach (set reach p true) (rest ++ [ p ]) (rest ++ more) (get_or prog q Match)
+             (λ y cy. cov_mark prog reach rest more p y lr cy) (h.1 q lq mq0)
+       ]),
+     cov_mark prog reach rest more p 0 lr h.2, h.3)
+
+pub start_points-loop-stack-init {𝓁} : start_points-loop-stack-init-goal {𝓁}
+start_points-loop-stack-init known =
+    let st : known.borrow-push.new ≡ [] ++ [ 0 ] =
+      known.push.ensures.value ∙ ap (λ s. s ++ [ 0 ]) known.new-stack.ensures.value in
+    let r = known.vec!from_zero-reach.result in
+    let z : (q : ℕ) → get_or r q false ≡ false =
+      λ q. ap (λ m. get_or m q false) known.vec!from_zero-reach.ensures.elements ∙ rep_false known.len-n.result q in
+    (known.vec!from_zero-reach.ensures.len ∙ known.len-n.ensures.value,
+     (λ q lq mq. absurd (ft (sym (z q) ∙ mq))),
+     inr (subst (λ s. has s 0 ≡ true) (sym st) (has_last [] 0)),
+     known.len-n.ensures.value)
+
+pub start_points-loop-stack-preserved {𝓁} : start_points-loop-stack-preserved-goal {𝓁}
+start_points-loop-stack-preserved known =
+    let old = known.loop-stack.stack in
+    let p = known.in-Some.field-0 in
+    let sp : old ≡ known.borrow-pop.new ++ [ p ] =
+      pop_split_a old p (sym known.pop.ensures.last ∙ known.in-Some.is)
+        ∙ ap (λ t. t ++ [ p ]) (sym known.pop.ensures.rest) in
+    let inv = subst (λ s. SPInv known.args.prog.now known.loop-stack.reach s known.len-n.result) sp known.loop-stack.invariant in
+    drop_step known.args.prog.now known.loop-stack.reach known.borrow-pop.new p known.len-n.result inv
+      (λ lt. absurd (omega (lt, inv.3, known.if-p-n.is)))
+
+pub start_points-loop-stack-preserved-2 {𝓁} : start_points-loop-stack-preserved-2-goal {𝓁}
+start_points-loop-stack-preserved-2 known =
+    let old = known.loop-stack.stack in
+    let p = known.in-Some.field-0 in
+    let sp : old ≡ known.borrow-pop.new ++ [ p ] =
+      pop_split_a old p (sym known.pop.ensures.last ∙ known.in-Some.is)
+        ∙ ap (λ t. t ++ [ p ]) (sym known.pop.ensures.rest) in
+    let inv = subst (λ s. SPInv known.args.prog.now known.loop-stack.reach s known.len-n.result) sp known.loop-stack.invariant in
+    let mk : get_or known.loop-stack.reach p false ≡ true =
+      elem_b known.loop-stack.reach p known.element-value.value
+        (subst (λ m. get_elem? m p ≡ Some known.element-value.value) known.deref.ensures.value known.element-value.is)
+        ∙ known.if-deref.is in
+    drop_step known.args.prog.now known.loop-stack.reach known.borrow-pop.new p known.len-n.result inv (λ lt. mk)
+
+pub start_points-loop-stack-preserved-3 {𝓁} : start_points-loop-stack-preserved-3-goal {𝓁}
+start_points-loop-stack-preserved-3 known =
+    let prog = known.args.prog.now in
+    let reach = known.loop-stack.reach in
+    let old = known.loop-stack.stack in
+    let p = known.in-Some.field-0 in
+    let n = known.len-n.result in
+    let rest = known.borrow-pop.new in
+    let sp : old ≡ rest ++ [ p ] =
+      pop_split_a old p (sym known.pop.ensures.last ∙ known.in-Some.is)
+        ∙ ap (λ t. t ++ [ p ]) (sym known.pop.ensures.rest) in
+    let inv = subst (λ s. SPInv prog reach s n) sp known.loop-stack.invariant in
+    let er : known.borrow-deref_mut.new ≡ set reach p true =
+      sym known.deref_mut.ensures.after ∙ known.end-value ∙ ap (λ l. set l p true) known.deref_mut.ensures.before in
+    let lp : p < n = known.if-p-n.is in
+    let ep : get_or prog p Match ≡ known.element-prog.value = elem_inst prog p known.element-prog.value known.element-prog.is in
+    let r2 = set reach p true in
+    let res : SPInv prog r2 known.match-prog.stack n =
+      elim known.match-prog.branch [
+        | inl way ↦
+          let a = way.in-Split.field-0 in
+          let b = way.in-Split.field-1 in
+          let se : known.match-prog.stack ≡ rest ++ ([ b ] ++ [ a ]) =
+            way.stack-is ∙ way.push-in-Split-2.ensures.value ∙ ap (λ s. s ++ [ a ]) way.push-in-Split.ensures.value
+              ∙ append_assoc rest [ b ] [ a ] in
+          let ha : has ([ b ] ++ [ a ]) a ≡ true = has_last [ b ] a in
+          let hb : has ([ b ] ++ [ a ]) b ≡ true = has_more [ b ] [ a ] b (has_last [] b) in
+          let here : NextCov prog r2 (rest ++ ([ b ] ++ [ a ])) (get_or prog p Match) =
+            subst (λ x. NextCov prog r2 (rest ++ ([ b ] ++ [ a ])) x) (sym (ep ∙ way.in-Split.is))
+              (inr (has_in_more rest ([ b ] ++ [ a ]) a ha), inr (has_in_more rest ([ b ] ++ [ a ]) b hb)) in
+          subst (λ s. SPInv prog r2 s n) (sym se) (mark_step prog reach rest ([ b ] ++ [ a ]) p n inv lp here)
+        | inr (inl way) ↦
+          let nx = way.in-Save.field-1 in
+          let se : known.match-prog.stack ≡ rest ++ [ nx ] = way.stack-is ∙ way.push-in-Save.ensures.value in
+          let here : NextCov prog r2 (rest ++ [ nx ]) (get_or prog p Match) =
+            subst (λ x. NextCov prog r2 (rest ++ [ nx ]) x) (sym (ep ∙ way.in-Save.is)) (inr (has_last rest nx)) in
+          subst (λ s. SPInv prog r2 s n) (sym se) (mark_step prog reach rest [ nx ] p n inv lp here)
+        | inr (inr (inl way)) ↦
+          let nx = way.in-Check.field-1 in
+          let se : known.match-prog.stack ≡ rest ++ [ nx ] = way.stack-is ∙ way.push-in-Check.ensures.value in
+          let here : NextCov prog r2 (rest ++ [ nx ]) (get_or prog p Match) =
+            subst (λ x. NextCov prog r2 (rest ++ [ nx ]) x) (sym (ep ∙ way.in-Check.is)) (inr (has_last rest nx)) in
+          subst (λ s. SPInv prog r2 s n) (sym se) (mark_step prog reach rest [ nx ] p n inv lp here)
+        | inr (inr (inr way)) ↦
+          let se : known.match-prog.stack ≡ rest ++ [] = way.stack-is ∙ sym (append-nil rest) in
+          let here : NextCov prog r2 (rest ++ []) (get_or prog p Match) =
+            elim way.in_default.is [
+              | inl c ↦ subst (λ x. NextCov prog r2 (rest ++ []) x) (sym (ep ∙ c.is)) tt
+              | inr c ↦ subst (λ x. NextCov prog r2 (rest ++ []) x) (sym (ep ∙ c.is)) tt
+            ] in
+          subst (λ s. SPInv prog r2 s n) (sym se) (mark_step prog reach rest [] p n inv lp here)
+      ] in
+    subst (λ r. SPInv prog r known.match-prog.stack n) (sym er) res
+
+-- ---- The step of `start_filter`
+
+abbrev pub SFOk : (prog : List Inst) (reach : List Bool) (out : List ℕ) (p : ℕ) → Type 0
+SFOk prog reach out p = (q : ℕ) → q < p → get_or reach q false ≡ true → OkAt out (get_or prog q Match)
+
+pub sf_next : (prog : List Inst) (reach : List Bool) (out : List ℕ) (p : ℕ) → SFOk prog reach out p
+    → (get_or reach p false ≡ true → OkAt out (get_or prog p Match)) → SFOk prog reach out (p + 1)
+sf_next prog reach out p h here q lq mq =
+    let cases : (q < p) ⊎ (q ≡ p) = omega in
+    elim cases [
+      | inl lt ↦ h q lt mq
+      | inr e ↦ subst (λ i. OkAt out (get_or prog i Match)) (sym e)
+          (here (subst (λ i. get_or reach i false ≡ true) e mq))
+    ]
+
+pub sf_widen : (prog : List Inst) (reach : List Bool) (out r : List ℕ) (p k : ℕ) → length out ≡ 2 * k
+    → SFOk prog reach out p → SFOk prog reach (out ++ r) p
+sf_widen prog reach out r p k kl h q lq mq =
+    okat_mono out (out ++ r) (get_or prog q Match)
+      (λ c e. in_ranges_app out r c k kl ∙ or_l (in_ranges out c) (in_ranges r c) e) (h q lq mq)
+
+pub start_filter-loop-p-preserved {𝓁} : start_filter-loop-p-preserved-goal {𝓁}
+start_filter-loop-p-preserved known =
+    let prog = known.args.prog.now in
+    let reach = known.start_points-reach.result in
+    let inv = known.loop-p.invariant in
+    let p = known.loop-p.p in
+    let out = known.loop-p.out in
+    let lp : p < length prog = omega (known.loop-p-test.is, known.len.ensures.value) in
+    let pe : p + 1 ≡ known.p.result = sym known.p.is in
+    let base : (p + 1 ≤ length prog) × (length reach ≡ length prog) × Shut prog reach × seen prog reach 0 =
+      (omega (lp), inv.1, inv.2, inv.3) in
+    let res : (o : List ℕ) → o ≡ known.if-deref.out → (p + 1 ≤ length prog) × (length reach ≡ length prog) × Shut prog reach
+        × seen prog reach 0 × ((k : ℕ) × (length o ≡ 2 * k)) × SFOk prog reach o (p + 1) =
+      λ o oe.
+      elim known.if-deref.branch [
+        | inl way ↦
+          let ep : get_or prog p Match ≡ way.element-prog.value =
+            elem_inst prog p way.element-prog.value way.element-prog.is in
+          elim way.match-prog.branch [
+            | inl w ↦
+              let r = w.in-Char.field-0 in
+              let re : w.as_slice.result.now ≡ r = w.as_slice.ensures.value in
+              let o2 : o ≡ out ++ r = oe ∙ way.out-is ∙ w.out-is ∙ w.append_ranges.ensures.value ∙ ap (λ t. out ++ t) re in
+              let kl = inv.4.1 in
+              let even : length r ≡ 2 * (length r / 2) = omega (w.if-len-ne0.is, w.len-in-Char.ensures.value) in
+              let here : get_or reach p false ≡ true → OkAt (out ++ r) (get_or prog p Match) =
+                λ m. subst (λ x. OkAt (out ++ r) x) (sym (ep ∙ w.in-Char.is))
+                  (λ c e. in_ranges_app out r c inv.4.0 kl ∙ or_r (in_ranges out c) (in_ranges r c) e) in
+              let ok : SFOk prog reach (out ++ r) (p + 1) =
+                sf_next prog reach (out ++ r) p (sf_widen prog reach out r p inv.4.0 kl inv.5) here in
+              subst (λ t. (p + 1 ≤ length prog) × (length reach ≡ length prog) × Shut prog reach × seen prog reach 0
+                  × ((k : ℕ) × (length t ≡ 2 * k)) × SFOk prog reach t (p + 1)) (sym o2)
+                (base.0, base.1, base.2, base.3,
+                 (inv.4.0 + length r / 2, omega (kl, even, length-append out r)), ok)
+            | inr w ↦
+              let o2 : o ≡ out = oe ∙ way.out-is ∙ w.out-is in
+              let here : get_or reach p false ≡ true → OkAt out (get_or prog p Match) =
+                λ m. elim w.in_default.is [
+                  | inl c ↦ subst (λ x. OkAt out x) (sym (ep ∙ c.is)) tt
+                  | inr (inl c) ↦ subst (λ x. OkAt out x) (sym (ep ∙ c.is)) tt
+                  | inr (inr c) ↦ subst (λ x. OkAt out x) (sym (ep ∙ c.is)) tt
+                ] in
+              subst (λ t. (p + 1 ≤ length prog) × (length reach ≡ length prog) × Shut prog reach × seen prog reach 0
+                  × ((k : ℕ) × (length t ≡ 2 * k)) × SFOk prog reach t (p + 1)) (sym o2)
+                (base.0, base.1, base.2, base.3, inv.4, sf_next prog reach out p inv.5 here)
+          ]
+        | inr way ↦
+          let o2 : o ≡ out = oe ∙ way.out-is in
+          let mk : get_or reach p false ≡ false =
+            elem_b reach p known.element-value.value
+              (subst (λ m. get_elem? m p ≡ Some known.element-value.value) known.deref.ensures.value known.element-value.is)
+              ∙ way.if-deref.is in
+          let here : get_or reach p false ≡ true → OkAt out (get_or prog p Match) = λ m. absurd (ft (sym mk ∙ m)) in
+          subst (λ t. (p + 1 ≤ length prog) × (length reach ≡ length prog) × Shut prog reach × seen prog reach 0
+              × ((k : ℕ) × (length t ≡ 2 * k)) × SFOk prog reach t (p + 1)) (sym o2)
+            (base.0, base.1, base.2, base.3, inv.4, sf_next prog reach out p inv.5 here)
+      ] in
+    rw (← pe) (res known.if-deref.out refl)
+
+-- ---- `block_hits`: eight lanes at once
+
+pub zw_get {ℓ} : {A B C : Type ℓ} (g : A → B → C) (a : List A) (b : List B) (j : ℕ) (x : A) (y : B) (z : C)
+    → j < length a → j < length b → get_or (zip_with g a b) j z ≡ g (get_or a j x) (get_or b j y)
+unfolding zip_with
+zw_get g [] b j x y z la lb = absurd (omega (la))
+zw_get g (u ∷ a) [] j x y z la lb = absurd (omega (lb))
+zw_get g (u ∷ a) (v ∷ b) zero x y z la lb = refl
+zw_get g (u ∷ a) (v ∷ b) (suc j) x y z la lb = zw_get g a b j x y z (omega (la)) (omega (lb))
+
+pub zw_len {ℓ} : {A B C : Type ℓ} (g : A → B → C) (a : List A) (b : List B) (n : ℕ) → length a ≡ n → length b ≡ n
+    → length (zip_with g a b) ≡ n
+unfolding zip_with
+zw_len g [] [] n la lb = la
+zw_len g [] (v ∷ b) n la lb = absurd (omega (la, lb))
+zw_len g (u ∷ a) [] n la lb = absurd (omega (la, lb))
+zw_len g (u ∷ a) (v ∷ b) zero la lb = absurd (omega (la))
+zw_len g (u ∷ a) (v ∷ b) (suc n) la lb = ap suc (zw_len g a b n (omega (la)) (omega (lb)))
+
+pub or_false : (a : Bool) → (a || false) ≡ a
+or_false true = refl
+or_false false = refl
+
+-- The ranges up to an odd end are those up to the even one before it.
+pub in_ranges_take : (f : List ℕ) (k c : ℕ) → length f ≤ 2 * k + 1 → in_ranges (take (2 * k) f) c ≡ in_ranges f c
+in_ranges_take [] k c h = ap (λ l. in_ranges l c) (take-nil (2 * k))
+in_ranges_take (x ∷ []) zero c h = refl
+in_ranges_take (x ∷ []) (suc k) c h =
+    let e : 2 * suc k ≡ suc (2 * k + 1) = omega in
+    ap (λ n. in_ranges (take n (x ∷ [])) c) e ∙ ap (λ l. in_ranges (x ∷ l) c) (take-nil (2 * k + 1))
+in_ranges_take (x ∷ y ∷ r) zero c h = absurd (omega (h))
+in_ranges_take (x ∷ y ∷ r) (suc k) c h =
+    let e : 2 * suc k ≡ suc (suc (2 * k)) = omega in
+    ap (λ n. in_ranges (take n (x ∷ y ∷ r)) c) e
+      ∙ ap (λ b. (leb x c && leb c y) || b) (in_ranges_take r k c (omega (h)))
+
+pub block_hits-loop-i-init {𝓁} : block_hits-loop-i-init-goal {𝓁}
+block_hits-loop-i-init known =
+    let e : bools known.splat-acc.result ≡ replicate 8 false = known.splat-acc.ensures.value in
+    (omega, (0, refl), ap length e ∙ length-replicate 8 false,
+     λ j lj. ap (λ l. get_or l j false) e ∙ get_or-replicate false false {i = j} 8 lj)
+
+pub block_hits-loop-i-preserved {𝓁} : block_hits-loop-i-preserved-goal {𝓁}
+block_hits-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let i = known.loop-i.i in
+    let fl = known.args.f.now in
+    let lanes = known.from_slice-lanes.result in
+    let lo = known.element-f.value in
+    let hi = known.element-f-2.value in
+    let ll : length lanes ≡ 8 = grind (known.from_slice-lanes.ensures.value, known.index.ensures.value, known.requires, lengths) in
+    let sl : known.splat-low.result ≡ replicate 8 lo = known.splat-low.ensures.value in
+    let sh : known.splat-high.result ≡ replicate 8 hi = known.splat-high.ensures.value in
+    let ge : bools known.simd_ge.result ≡ zip_with leb (replicate 8 lo) lanes =
+      known.simd_ge.ensures.value ∙ ap (λ s. zip_with leb s lanes) sl in
+    let le : bools known.simd_le.result ≡ zip_with leb lanes (replicate 8 hi) =
+      known.simd_le.ensures.value ∙ ap (λ s. zip_with leb lanes s) sh in
+    let band : bools known.bitand.result ≡ zip_with (λ x y. x && y) (bools known.simd_ge.result) (bools known.simd_le.result) =
+      known.bitand.ensures.value in
+    let bor : bools known.bitor-acc.result ≡ zip_with (λ x y. x || y) (bools known.loop-i.acc) (bools known.bitand.result) =
+      known.bitor-acc.ensures.value in
+    let lr : length (replicate 8 lo) ≡ 8 = length-replicate 8 lo in
+    let lrh : length (replicate 8 hi) ≡ 8 = length-replicate 8 hi in
+    let lge : length (bools known.simd_ge.result) ≡ 8 = ap length ge ∙ zw_len leb (replicate 8 lo) lanes 8 lr ll in
+    let lle : length (bools known.simd_le.result) ≡ 8 = ap length le ∙ zw_len leb lanes (replicate 8 hi) 8 ll lrh in
+    let lband : length (bools known.bitand.result) ≡ 8 =
+      ap length band ∙ zw_len (λ x y. x && y) (bools known.simd_ge.result) (bools known.simd_le.result) 8 lge lle in
+    let lbor : length (bools known.bitor-acc.result) ≡ 8 =
+      ap length bor ∙ zw_len (λ x y. x || y) (bools known.loop-i.acc) (bools known.bitand.result) 8 inv.2 lband in
+    let li : i + 1 < length fl = omega (known.loop-i-test.is, known.len.ensures.value) in
+    let t1 : take (i + 1) fl ≡ take i fl ++ [ lo ] = take_next fl i known.element-f.is in
+    let t2 : take (i + 1 + 1) fl ≡ take (i + 1) fl ++ [ hi ] = take_next fl (i + 1) known.element-f-2.is in
+    let e2 : i + 2 ≡ i + 1 + 1 = omega in
+    let tk : take (i + 2) fl ≡ take i fl ++ [ lo, hi ] =
+      ap (λ n. take n fl) e2 ∙ t2 ∙ ap (λ l. l ++ [ hi ]) t1 ∙ append_assoc (take i fl) [ lo ] [ hi ] in
+    let ltk : length (take i fl) ≡ 2 * inv.1.0 = grind (inv.0, inv.1.1, lengths) in
+    let lane : (j : ℕ) → j < 8 → get_or (bools known.bitor-acc.result) j false ≡ within (take (i + 2) fl) (get_or lanes j 0) =
+      λ j lj.
+        let c = get_or lanes j 0 in
+        let gl : get_or (replicate 8 lo) j 0 ≡ lo = get_or-replicate lo 0 {i = j} 8 lj in
+        let gh : get_or (replicate 8 hi) j 0 ≡ hi = get_or-replicate hi 0 {i = j} 8 lj in
+        let a1 : get_or (bools known.simd_ge.result) j false ≡ leb lo c =
+          ap (λ l. get_or l j false) ge ∙ zw_get leb (replicate 8 lo) lanes j 0 0 false (omega (lr, lj)) (omega (ll, lj))
+            ∙ ap (λ x. leb x c) gl in
+        let a2 : get_or (bools known.simd_le.result) j false ≡ leb c hi =
+          ap (λ l. get_or l j false) le ∙ zw_get leb lanes (replicate 8 hi) j 0 0 false (omega (ll, lj)) (omega (lrh, lj))
+            ∙ ap (λ x. leb c x) gh in
+        let a3 : get_or (bools known.bitand.result) j false ≡ (leb lo c && leb c hi) =
+          ap (λ l. get_or l j false) band
+            ∙ zw_get (λ x y. x && y) (bools known.simd_ge.result) (bools known.simd_le.result) j false false false
+                (omega (lge, lj)) (omega (lle, lj))
+            ∙ ap (λ x. x && get_or (bools known.simd_le.result) j false) a1 ∙ ap (λ x. leb lo c && x) a2 in
+        let a4 : get_or (bools known.bitor-acc.result) j false ≡ (within (take i fl) c || (leb lo c && leb c hi)) =
+          ap (λ l. get_or l j false) bor
+            ∙ zw_get (λ x y. x || y) (bools known.loop-i.acc) (bools known.bitand.result) j false false false
+                (omega (inv.2, lj)) (omega (lband, lj))
+            ∙ ap (λ x. x || get_or (bools known.bitand.result) j false) (inv.3 j lj) ∙ ap (λ x. within (take i fl) c || x) a3 in
+        a4 ∙ sym (ap (λ l. within l c) tk ∙ in_ranges_app (take i fl) [ lo, hi ] c inv.1.0 ltk
+          ∙ ap (λ x. within (take i fl) c || x) (or_false (leb lo c && leb c hi))) in
+    let ie : known.i.result ≡ i + 2 = known.i.is in
+    rw (ie) (omega (li), (inv.1.0 + 1, omega (inv.1.1)), lbor, lane)
+
+pub block_hits-returns {𝓁} : block_hits-returns-goal {𝓁}
+block_hits-returns known r j lj =
+    let inv = known.loop-i.invariant in
+    let i = known.loop-i.i in
+    let fl = known.args.f.now in
+    let lanes = known.from_slice-lanes.result in
+    let none : get_or (bools known.loop-i.acc) j false ≡ false =
+      none_set (bools known.loop-i.acc) j (sym known.any.ensures.value ∙ r) in
+    let gl : get_or lanes j 0 ≡ get_or known.args.text.now (known.args.p + j) 0 =
+      grind (known.from_slice-lanes.ensures.value, known.index.ensures.value, known.requires, elements, lengths) in
+    let whole : within (take i fl) (get_or lanes j 0) ≡ within fl (get_or lanes j 0) =
+      subst (λ n. within (take n fl) (get_or lanes j 0) ≡ within fl (get_or lanes j 0)) (sym inv.1.1)
+        (in_ranges_take fl inv.1.0 (get_or lanes j 0) (omega (inv.0, inv.1.1, known.loop-i-test.is, known.len.ensures.value))) in
+    ap (λ c. within fl c) (sym gl) ∙ sym whole ∙ sym (inv.3 j lj) ∙ none
+
+-- ---- `jump`'s blocks
+
+pub jump-blocks-preserved {𝓁} : jump-blocks-preserved-goal {𝓁}
+jump-blocks-preserved known =
+    let inv = known.blocks.invariant in
+    let p = known.blocks.p in
+    let f = known.in-Some.field-0 in
+    let text = known.args.text.now in
+    let miss : (i : ℕ) → i < 8 → in_ranges f (get_or text (p + i) 0) ≡ false =
+      λ i li. ap (λ r. in_ranges r (get_or text (p + i) 0)) (sym known.as_slice.ensures.value)
+        ∙ known.block_hits.ensures.value known.if-block_hits.is i li in
+    rw (known.p.is)
+      (omega (inv.0), omega (known.blocks-test.is, known.len.ensures.value),
+       λ q a b.
+         let cases : (q < p) ⊎ (p ≤ q) = omega in
+         elim cases [
+           | inl lt ↦ inv.2 q a lt
+           | inr ge ↦
+             let e : q ≡ p + (q - p) = omega (ge) in
+             subst (λ x. in_ranges f (get_or text x 0) ≡ false) (sym e) (miss (q - p) (omega (b, ge)))
+         ])

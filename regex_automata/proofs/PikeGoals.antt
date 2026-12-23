@@ -9,9 +9,9 @@ mod PikeGoals ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from RattleGenerated.Prelude use None, Option, Some, ⊤
 from Rattle.regex_automata.crate.needs use
-    pike_with-add-then-member-requires-clause-list-goal, pike_with-add-then-member-requires-clause-way-goal,
-    pike_with-in_bounds-prog-goal, pike_with-loop-k-init-goal, pike_with-loop-k-preserved-goal, pike_with-returns-clause-first-goal,
-    pike_with-returns-clause-none-goal, pike_with-returns-clause-ends-goal, pike_with-returns-clause-reached-goal, pike_with-returns-clause-within-goal, pike_with-scan-init-goal, pike_with-scan-preserved-goal
+    pike_with_filter-add-then-member-requires-clause-list-goal, pike_with_filter-add-then-member-requires-clause-way-goal,
+    pike_with_filter-in_bounds-prog-goal, pike_with_filter-loop-k-init-goal, pike_with_filter-loop-k-preserved-goal, pike_with_filter-returns-clause-first-goal,
+    pike_with_filter-returns-clause-none-goal, pike_with_filter-returns-clause-ends-goal, pike_with_filter-returns-clause-reached-goal, pike_with_filter-returns-clause-within-goal, pike_with_filter-scan-init-goal, pike_with_filter-scan-preserved-goal
 from Rattle.regex_automata.specs use
     AfterK, AfterPrio, AtMost, Has, KPrio, LoopK, PikeOk, ReadyInv, ReadyPrio, ScanInv, ScanPrio, in_ranges, leaf,
     leftmost_first, next_at
@@ -19,6 +19,7 @@ from Rattle.regex_automata.crate.proofs.PikePrio use
     and_false_l, leaf_char_none, prio_final_empty, prio_final_end, prio_k_add, prio_k_end, prio_k_init, prio_k_match,
     prio_k_same, prio_next, prio_ready_add, prio_ready_skip, prio_scan_init
 from Rattle.regex_automata.crate.proofs.Prio use and_false_r
+from Rattle.regex_automata.crate.proofs.FilterPike use len0_nil, pw_jump
 from Rattle.regex_automata.crate.proofs.Add use elem_inst
 from Rattle.regex_automata.crate.proofs.Sizes use elem_get, false_true
 from Rattle.regex_automata.crate.proofs.Walks use walk_char
@@ -77,8 +78,8 @@ rep_zero n p =
 
 -- ---- The goals
 
-pub pike_with-scan-init {𝓁} : pike_with-scan-init-goal {𝓁}
-pike_with-scan-init known =
+pub pike_with_filter-scan-init {𝓁} : pike_with_filter-scan-init-goal {𝓁}
+pike_with_filter-scan-init known =
     let prog = known.args.prog.now in
     let text = known.args.text.now in
     let marks = known.vec!from_zero-marks.result in
@@ -86,13 +87,16 @@ pike_with-scan-init known =
     let l : length marks ≡ length prog = known.vec!from_zero-marks.ensures.len ∙ known.len-n.ensures.value in
     let z : (p : ℕ) → get_or marks p 0 ≡ 0 =
       λ p. ap (λ m. get_or m p 0) known.vec!from_zero-marks.ensures.elements ∙ rep_zero n p in
-    (rw (known.new-cur.ensures.value, known.new-cur_s.ensures.value, known.new-nxt.ensures.value,
+    let base : ScanInv prog text 0 marks [] [] [] [] [] None 0 × ScanPrio prog text 0 [] [] None =
+      (scan_init prog text marks l z, prio_scan_init prog text) in
+    let j = known.jump-at.ensures in
+    rw (known.new-cur.ensures.value, known.new-cur_s.ensures.value, known.new-nxt.ensures.value,
         known.new-nxt_s.ensures.value, known.new-stack.ensures.value)
-      (scan_init prog text marks l z),
-     rw (known.new-cur.ensures.value, known.new-cur_s.ensures.value) (prio_scan_init prog text))
+      (pw_jump prog text 0 known.jump-at.result marks 0 known.args.filt.now known.requires.filter base j.within.0
+        j.within.1 j.none j.skipped)
 
-pub pike_with-loop-k-init {𝓁} : pike_with-loop-k-init-goal {𝓁}
-pike_with-loop-k-init known =
+pub pike_with_filter-loop-k-init {𝓁} : pike_with_filter-loop-k-init-goal {𝓁}
+pike_with_filter-loop-k-init known =
     let prog = known.args.prog.now in
     let text = known.args.text.now in
     let ready : ReadyInv prog text known.scan.at known.if-is_none.marks known.if-is_none.cur known.if-is_none.cur_s
@@ -134,16 +138,16 @@ pike_with-loop-k-init known =
      rw (known.scan.invariant.0.3)
        (prio_k_init prog text known.scan.at known.if-is_none.cur known.if-is_none.cur_s known.scan.found readyp))
 
-pub pike_with-in_bounds-prog {𝓁} : pike_with-in_bounds-prog-goal {𝓁}
-pike_with-in_bounds-prog known =
+pub pike_with_filter-in_bounds-prog {𝓁} : pike_with_filter-in_bounds-prog-goal {𝓁}
+pike_with_filter-in_bounds-prog known =
     let k = known.loop-k.k in
     let ev = elem_get known.if-is_none.cur k known.element-value.value
       (subst (λ m. get_elem? m k ≡ Some known.element-value.value) known.deref-p.ensures.value known.element-value.is) in
     let lkk : k < length known.if-is_none.cur = omega (known.loop-k-test.is, known.len.ensures.value) in
     rw (sym ev) (known.loop-k.invariant.0.4 k lkk)
 
-pub pike_with-add-then-member-requires-clause-list {𝓁} : pike_with-add-then-member-requires-clause-list-goal {𝓁}
-pike_with-add-then-member-requires-clause-list known =
+pub pike_with_filter-add-then-member-requires-clause-list {𝓁} : pike_with_filter-add-then-member-requires-clause-list-goal {𝓁}
+pike_with_filter-add-then-member-requires-clause-list known =
     let k = known.loop-k.k in
     let inv = known.loop-k.invariant.0 in
     let ev2 = elem_get known.if-is_none.cur_s k known.element-value-2.value
@@ -152,8 +156,8 @@ pike_with-add-then-member-requires-clause-list known =
     let lkk : k < length known.if-is_none.cur = omega (known.loop-k-test.is, known.len.ensures.value) in
     (inv.11, rw (sym ev2) (inv.14 k omega lkk))
 
-pub pike_with-add-then-member-requires-clause-way {𝓁} : pike_with-add-then-member-requires-clause-way-goal {𝓁}
-pike_with-add-then-member-requires-clause-way known =
+pub pike_with_filter-add-then-member-requires-clause-way {𝓁} : pike_with_filter-add-then-member-requires-clause-way-goal {𝓁}
+pike_with_filter-add-then-member-requires-clause-way known =
     let prog = known.args.prog.now in
     let text = known.args.text.now in
     let at = known.scan.at in
@@ -180,8 +184,8 @@ pike_with-add-then-member-requires-clause-way known =
     rw (sym ev2) (walk_char prog text (get_or known.if-is_none.cur_s k 0) (get_or known.if-is_none.cur k 0) at rch.0 r0 nx0
       rch.1 ec lt0 hit)
 
-pub pike_with-loop-k-preserved {𝓁} : pike_with-loop-k-preserved-goal {𝓁}
-pike_with-loop-k-preserved known =
+pub pike_with_filter-loop-k-preserved {𝓁} : pike_with_filter-loop-k-preserved-goal {𝓁}
+pike_with_filter-loop-k-preserved known =
     let prog = known.args.prog.now in
     let text = known.args.text.now in
     let at = known.scan.at in
@@ -286,8 +290,8 @@ pike_with-loop-k-preserved known =
              known.loop-k.invariant.1 lkk inv.2 lnone))
     ]
 
-pub pike_with-scan-preserved {𝓁} : pike_with-scan-preserved-goal {𝓁}
-pike_with-scan-preserved known =
+pub pike_with_filter-scan-preserved {𝓁} : pike_with_filter-scan-preserved-goal {𝓁}
+pike_with_filter-scan-preserved known =
     let prog = known.args.prog.now in
     let text = known.args.text.now in
     let after : AfterK prog text known.scan.at known.loop-k.marks known.loop-k.nxt known.loop-k.nxt_s known.loop-k.stack
@@ -339,15 +343,46 @@ pike_with-scan-preserved known =
         | inl ok ↦ ok
         | inr e ↦ absurd (ne e)
       ] in
-    (rw (known.swap.ensures.value, known.swap-2.ensures.value, known.clear.ensures.empties, known.clear-2.ensures.empties,
-        known.at.is)
-      (next_pos prog text known.scan.at known.loop-k.marks known.loop-k.nxt known.loop-k.nxt_s known.loop-k.stack
-        known.after-loop-k.found known.loop-k.steps after lt),
-     rw (known.swap.ensures.value, known.swap-2.ensures.value, known.at.is)
-       (prio_next prog text known.scan.at known.loop-k.nxt known.loop-k.nxt_s known.after-loop-k.found afterp lt))
+    let marks = known.loop-k.marks in
+    let c2 = known.borrow-swap.new in
+    let s2 = known.borrow-swap-3.new in
+    let found = known.after-loop-k.found in
+    let steps = known.loop-k.steps in
+    let base : ScanInv prog text known.at.result marks c2 s2 known.borrow-clear.new known.borrow-clear-2.new
+        known.loop-k.stack found steps × ScanPrio prog text known.at.result c2 s2 found =
+      (rw (known.swap.ensures.value, known.swap-2.ensures.value, known.clear.ensures.empties, known.clear-2.ensures.empties,
+          known.at.is)
+        (next_pos prog text known.scan.at marks known.loop-k.nxt known.loop-k.nxt_s known.loop-k.stack found steps after lt),
+       rw (known.swap.ensures.value, known.swap-2.ensures.value, known.at.is)
+         (prio_next prog text known.scan.at known.loop-k.nxt known.loop-k.nxt_s found afterp lt)) in
+    elim known.after-if-is_none.branch [
+      | inl way ↦
+        let fn = is_none_true found known.is_none-2.result known.is_none-2.ensures.value way.if-is_none-2.is in
+        let l0 = eqb_zero (length c2) way.is_empty-then-is_none.result way.is_empty-then-is_none.ensures.value
+          way.if-is_empty-then-is_none.is in
+        let ce : c2 ≡ [] = len0_nil c2 l0 in
+        let se : s2 ≡ [] = len0_nil s2 (grind (base.0.1.1, l0)) in
+        let ne : known.borrow-clear.new ≡ [] = known.clear.ensures.empties in
+        let ne2 : known.borrow-clear-2.new ≡ [] = known.clear-2.ensures.empties in
+        let ste : known.loop-k.stack ≡ [] = base.0.5 in
+        let b2 : ScanInv prog text known.at.result marks [] [] [] [] [] None steps × ScanPrio prog text known.at.result [] [] None =
+          let F : (a b c d e : List ℕ) → Option (ℕ × ℕ) → Type 0 =
+            λ a b c d e o. ScanInv prog text known.at.result marks a b c d e o steps × ScanPrio prog text known.at.result a b o in
+          let t1 = subst (λ a. F a s2 known.borrow-clear.new known.borrow-clear-2.new known.loop-k.stack found) ce base in
+          let t2 = subst (λ a. F [] a known.borrow-clear.new known.borrow-clear-2.new known.loop-k.stack found) se t1 in
+          let t3 = subst (λ a. F [] [] a known.borrow-clear-2.new known.loop-k.stack found) ne t2 in
+          let t4 = subst (λ a. F [] [] [] a known.loop-k.stack found) ne2 t3 in
+          let t5 = subst (λ a. F [] [] [] [] a found) ste t4 in
+          subst (λ a. F [] [] [] [] [] a) fn t5 in
+        let j = way.jump-at-then-is_empty.ensures in
+        let r = pw_jump prog text known.at.result way.jump-at-then-is_empty.result marks steps known.args.filt.now
+          known.requires.filter b2 j.within.0 j.within.1 j.none j.skipped in
+        rw (way.at-is, ce, se, ne, ne2, ste, fn) r
+      | inr way ↦ rw (way.at-is) base
+    ]
 
-pub pike_with-returns-clause-reached {𝓁} : pike_with-returns-clause-reached-goal {𝓁}
-pike_with-returns-clause-reached known =
+pub pike_with_filter-returns-clause-reached {𝓁} : pike_with_filter-returns-clause-reached-goal {𝓁}
+pike_with_filter-returns-clause-reached known =
     let prog = known.args.prog.now in
     let text = known.args.text.now in
     let ready : ReadyInv prog text known.scan.at known.if-is_none.marks known.if-is_none.cur known.if-is_none.cur_s
@@ -410,8 +445,8 @@ pike_with-returns-clause-reached known =
       ] in
     ok.0
 
-pub pike_with-returns-clause-ends {𝓁} : pike_with-returns-clause-ends-goal {𝓁}
-pike_with-returns-clause-ends known =
+pub pike_with_filter-returns-clause-ends {𝓁} : pike_with_filter-returns-clause-ends-goal {𝓁}
+pike_with_filter-returns-clause-ends known =
     let prog = known.args.prog.now in
     let text = known.args.text.now in
     let readyp : ReadyPrio prog text known.scan.at known.if-is_none.cur known.if-is_none.cur_s known.scan.found =
@@ -462,8 +497,8 @@ pike_with-returns-clause-ends known =
       ] in
     ok
 
-pub pike_with-returns-clause-first {𝓁} : pike_with-returns-clause-first-goal {𝓁}
-pike_with-returns-clause-first known =
+pub pike_with_filter-returns-clause-first {𝓁} : pike_with_filter-returns-clause-first-goal {𝓁}
+pike_with_filter-returns-clause-first known =
     let prog = known.args.prog.now in
     let text = known.args.text.now in
     let ready : ReadyInv prog text known.scan.at known.if-is_none.marks known.if-is_none.cur known.if-is_none.cur_s
@@ -526,8 +561,8 @@ pike_with-returns-clause-first known =
       ] in
     ok.1
 
-pub pike_with-returns-clause-none {𝓁} : pike_with-returns-clause-none-goal {𝓁}
-pike_with-returns-clause-none known =
+pub pike_with_filter-returns-clause-none {𝓁} : pike_with_filter-returns-clause-none-goal {𝓁}
+pike_with_filter-returns-clause-none known =
     let prog = known.args.prog.now in
     let text = known.args.text.now in
     let ready : ReadyInv prog text known.scan.at known.if-is_none.marks known.if-is_none.cur known.if-is_none.cur_s
@@ -590,8 +625,8 @@ pike_with-returns-clause-none known =
       ] in
     ok.2
 
-pub pike_with-returns-clause-within {𝓁} : pike_with-returns-clause-within-goal {𝓁}
-pike_with-returns-clause-within known =
+pub pike_with_filter-returns-clause-within {𝓁} : pike_with_filter-returns-clause-within-goal {𝓁}
+pike_with_filter-returns-clause-within known =
     let prog = known.args.prog.now in
     let text = known.args.text.now in
     let ready : ReadyInv prog text known.scan.at known.if-is_none.marks known.if-is_none.cur known.if-is_none.cur_s

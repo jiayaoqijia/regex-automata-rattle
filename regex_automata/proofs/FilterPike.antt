@@ -1,0 +1,244 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The prefilter in the search without groups. A walk that starts among the closed set of points, at a position
+-- whose character the filter does not have, stays at that position and among those points, so it never ends a match
+-- and never reads. Then the scan may jump over such positions.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use None, Option, Some, ⊤
+from Rattle.regex_automata.specs use
+    Complete, Earlier, FilterOk, ListOk, ScanInv, ScanPrio, StartClosed, StepIn, Via, Walk, cost, eps, eps_step, has, holds,
+    in_ranges, leaf, leftmost_first, orelse, seen, starts_from, tag, unset, upto, way, without
+from Rattle.regex_automata.types use Char, Check, Inst, Match, Save, Split
+from Rattle.regex_automata.crate.proofs.Prio use and_false_r, cond_f, f_t, starts_more
+from Rattle.regex_automata.crate.proofs.PikePrio use and_false_l
+from Rattle.regex_automata.crate.proofs.Filter use Miss, miss_char
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, get_or-eq_default, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Walks
+
+-- The step at the start of a walk: where it goes, and that the same step leads anywhere else from there.
+pub via_open : (text : List ℕ) (x : Inst) (b : Bool) (i : ℕ) (R : ℕ → ℕ → Type 0) → Via text x b i R
+    → (nq ni : ℕ) × R nq ni × (i ≤ ni) × (ni ≤ suc i) × ((R2 : ℕ → ℕ → Type 0) → R2 nq ni → Via text x b i R2)
+via_open text (Char r nx) b i R h = (nx, suc i, h.2, omega, omega, λ R2 r2. (h.0, h.1, r2))
+via_open text (Check k nx) b i R h = (nx, i, h.1, omega, omega, λ R2 r2. (h.0, r2))
+via_open text (Split a c) b i R h = (cond b a c, i, h, omega, omega, λ R2 r2. r2)
+via_open text (Save g nx) b i R h = (nx, i, h, omega, omega, λ R2 r2. r2)
+via_open text Match b i R h = absurd h
+
+-- A point that steps is in the program.
+pub via_in : (prog : List Inst) (text : List ℕ) (q : ℕ) (b : Bool) (i : ℕ) (R : ℕ → ℕ → Type 0)
+    → Via text (get_or prog q Match) b i R → q < length prog
+via_in prog text q b i R h =
+    let cases : (q < length prog) ⊎ (length prog ≤ q) = omega in
+    elim cases [
+      | inl lt ↦ lt
+      | inr ge ↦
+        let e : get_or prog q Match ≡ Match = get_or-eq_default prog Match ge in
+        absurd (subst (λ x. Via text x b i R) e h)
+    ]
+
+pub walk_le : (prog : List Inst) (text : List ℕ) (p j : ℕ) (w : List Bool) (q i : ℕ) → Walk prog text q i w p j → i ≤ j
+walk_le prog text p j [] q i h = omega (h.1)
+walk_le prog text p j (b ∷ w) q i h =
+    let o = via_open text (get_or prog q Match) b i (λ q2 k. Walk prog text q2 k w p j) h in
+    let ih : o.1 ≤ j = walk_le prog text p j w o.0 o.1 o.2 in
+    omega (o.3, ih)
+
+-- A walk passes each position on its way, at a point of the program.
+pub walk_pass : (prog : List Inst) (text : List ℕ) (p j m : ℕ) → p < length prog → (w : List Bool) (q i : ℕ)
+    → Walk prog text q i w p j → i ≤ m → m ≤ j
+    → (q2 : ℕ) × (q2 < length prog) × (w2 : List Bool) × Walk prog text q i w2 q2 m
+walk_pass prog text p j m lp [] q i h a c =
+    let lq : q < length prog = subst (λ y. y < length prog) (sym h.0) lp in
+    (q, lq, [], (refl, omega (h.1, a, c)))
+walk_pass prog text p j m lp (b ∷ w) q i h a c =
+    let cases : (m ≡ i) ⊎ (i < m) = omega (a) in
+    elim cases [
+      | inl e ↦ (q, via_in prog text q b i (λ q2 k. Walk prog text q2 k w p j) h, [], (refl, sym e))
+      | inr lt ↦
+        let o = via_open text (get_or prog q Match) b i (λ q2 k. Walk prog text q2 k w p j) h in
+        let ih = walk_pass prog text p j m lp w o.0 o.1 o.2 (omega (o.4, lt)) c in
+        (ih.0, ih.1, b ∷ ih.2, o.5 (λ q3 k. Walk prog text q3 k ih.2 ih.0 m) ih.3)
+    ]
+
+-- One step from a point of the set, at a position the filter does not have: no read, and the next point is in the set.
+pub miss_via : (prog : List Inst) (reach : List Bool) (f text : List ℕ) (s : ℕ) (x : Inst) → StepIn prog reach f x
+    → Miss f text s → (b : Bool) (R : ℕ → ℕ → Type 0) → Via text x b s R → (nq : ℕ) × seen prog reach nq × R nq s
+miss_via prog reach f text s (Char r nx) st mi b R h = absurd (f_t (sym (mi h.0) ∙ st (get_or text s 0) h.1))
+miss_via prog reach f text s (Check k nx) st mi b R h = (nx, st, h.1)
+miss_via prog reach f text s (Split a c) st mi true R h = (a, st.0, h)
+miss_via prog reach f text s (Split a c) st mi false R h = (c, st.1, h)
+miss_via prog reach f text s (Save g nx) st mi b R h = (nx, st, h)
+miss_via prog reach f text s Match st mi b R h = absurd st
+
+pub walk_miss : (prog : List Inst) (reach : List Bool) (f text : List ℕ) (s : ℕ) → StartClosed prog reach f
+    → Miss f text s → (p j : ℕ) (w : List Bool) (q : ℕ) → seen prog reach q → Walk prog text q s w p j
+    → (j ≡ s) × seen prog reach p
+walk_miss prog reach f text s cl mi p j [] q sq h = (sym h.1, subst (λ y. seen prog reach y) h.0 sq)
+walk_miss prog reach f text s cl mi p j (b ∷ w) q sq h =
+    let lq : q < length prog = via_in prog text q b s (λ q2 k. Walk prog text q2 k w p j) h in
+    let st : StepIn prog reach f (get_or prog q Match) = cl q lq (sq lq) in
+    let o = miss_via prog reach f text s (get_or prog q Match) st mi b (λ q2 k. Walk prog text q2 k w p j) h in
+    walk_miss prog reach f text s cl mi p j w o.0 o.1 o.2
+
+-- ---- The search by clauses
+
+abbrev pub none_p : Option ℕ
+none_p = None
+
+pub cond_none_p : (b : Bool) → cond b none_p none_p ≡ none_p
+cond_none_p true = refl
+cond_none_p false = refl
+
+pub step_none_p : (prog : List Inst) (reach : List Bool) (f text : List ℕ) (at : ℕ)
+    (rec : ℕ → List ℕ → Option ℕ) (cont : ℕ → Option ℕ) (q : ℕ) (rem : List ℕ)
+    (x : Inst) → StepIn prog reach f x → Miss f text at
+    → ((y : ℕ) (r : List ℕ) → seen prog reach y → rec y r ≡ None)
+    → eps_step rec text at cont q rem x ≡ None
+step_none_p prog reach f text at rec cont q rem (Char r nx) h m ih =
+    cond_f (ltb at (length text) && in_ranges r (get_or text at 0)) (cont nx) None (miss_char f r text at m h)
+step_none_p prog reach f text at rec cont q rem (Check kind nx) h m ih =
+    ap (λ o. cond (holds kind text at) o None) (ih nx (without q rem) h) ∙ cond_none_p (holds kind text at)
+step_none_p prog reach f text at rec cont q rem (Split a b) h m ih =
+    ap (λ o. orelse o (rec b (without q rem))) (ih a (without q rem) h.0) ∙ ih b (without q rem) h.1
+step_none_p prog reach f text at rec cont q rem (Save g nx) h m ih = ih nx (without q rem) h
+step_none_p prog reach f text at rec cont q rem Match h m ih = absurd h
+
+pub eps_miss_p : (prog : List Inst) (reach : List Bool) (f text : List ℕ) (at : ℕ) → StartClosed prog reach f
+    → Miss f text at → (k : ℕ) (cont : ℕ → Option ℕ) (q : ℕ) (rem : List ℕ) → seen prog reach q
+    → eps k prog text at cont q rem ≡ None
+eps_miss_p prog reach f text at cl m zero cont q rem sq = refl
+eps_miss_p prog reach f text at cl m (suc k) cont q rem sq =
+    let cases : (q < length prog) ⊎ (length prog ≤ q) = omega in
+    elim cases [
+      | inl lt ↦
+        let st : StepIn prog reach f (get_or prog q Match) = cl q lt (sq lt) in
+        let inner : eps_step (λ y r. eps k prog text at cont y r) text at cont q rem (get_or prog q Match) ≡ None =
+          step_none_p prog reach f text at (λ y r. eps k prog text at cont y r) cont q rem (get_or prog q Match)
+            st m (λ y r sy. eps_miss_p prog reach f text at cl m k cont y r sy) in
+        ap (λ o. cond (has rem q && ltb q (length prog)) o None) inner ∙ cond_none_p (has rem q && ltb q (length prog))
+      | inr ge ↦
+        let lf : ltb q (length prog) ≡ false = grind in
+        cond_f (has rem q && ltb q (length prog))
+          (eps_step (λ y r. eps k prog text at cont y r) text at cont q rem (get_or prog q Match)) None
+          (and_false_r (has rem q) (ltb q (length prog)) lf)
+    ]
+
+pub way_miss_p : (prog : List Inst) (reach : List Bool) (f text : List ℕ) (at : ℕ) → StartClosed prog reach f
+    → Miss f text at → seen prog reach 0 → (m : ℕ) → way m prog text at 0 ≡ None
+way_miss_p prog reach f text at cl mi s0 zero =
+    eps_miss_p prog reach f text at cl mi (length prog) (λ nx. None) 0 (upto (length prog)) s0
+way_miss_p prog reach f text at cl mi s0 (suc m) =
+    eps_miss_p prog reach f text at cl mi (length prog) (λ nx. way m prog text (suc at) nx) 0 (upto (length prog)) s0
+
+pub starts_skip_p : (prog : List Inst) (reach : List Bool) (f text : List ℕ) → StartClosed prog reach f
+    → seen prog reach 0 → (d at at2 : ℕ) → at + d ≡ at2 → at2 ≤ length text
+    → ((q : ℕ) → at ≤ q → q < at2 → in_ranges f (get_or text q 0) ≡ false)
+    → starts_from (length text - at) prog text at ≡ starts_from (length text - at2) prog text at2
+starts_skip_p prog reach f text cl s0 zero at at2 e le miss =
+    ap (λ i. starts_from (length text - i) prog text i) (omega (e))
+starts_skip_p prog reach f text cl s0 (suc d) at at2 e le miss =
+    let lt : at < length text = omega (e, le) in
+    let mi : Miss f text at = λ l. miss at omega (omega (e)) in
+    let w = way_miss_p prog reach f text at cl mi s0 (length text - at) in
+    starts_more prog text at lt
+      ∙ ap (λ o. orelse (tag at o) (starts_from (length text - suc at) prog text (suc at))) w
+      ∙ starts_skip_p prog reach f text cl s0 d (suc at) at2 (omega (e)) le (λ q a b. miss q (omega (a)) b)
+
+-- ---- The scan's jump
+
+pub len0_nil : (l : List ℕ) → length l ≡ 0 → l ≡ []
+len0_nil [] e = refl
+len0_nil (x ∷ r) e = absurd (omega (e))
+
+
+pub unset_le : (l : List ℕ) (v : ℕ) → unset l v ≤ length l
+unset_le [] v = omega
+unset_le (x ∷ r) v =
+    let ih = unset_le r v in
+    let cases : (eqb x v ≡ true) ⊎ (eqb x v ≡ false) = grind in
+    elim cases [
+      | inl e ↦ rw (e) (omega (ih))
+      | inr e ↦ rw (e) (omega (ih))
+    ]
+
+pub mul_le_r : (a b c : ℕ) → a ≤ b → a * c ≤ b * c
+mul_le_r a b c h =
+    let d : ℕ = b - a in
+    let e : b ≡ a + d = omega (h) in
+    let s : a * c ≤ (a + d) * c = omega in
+    subst (λ y. a * c ≤ y * c) (sym e) s
+
+pub pw_jump_some : (prog : List Inst) (text : List ℕ) (at at2 : ℕ) (marks : List ℕ) (steps : ℕ) (f : List ℕ)
+    (reach : List Bool) → StartClosed prog reach f → seen prog reach 0
+    → ScanInv prog text at marks [] [] [] [] [] None steps → at < at2 → at2 ≤ length text
+    → ((q : ℕ) → at ≤ q → q < at2 → in_ranges f (get_or text q 0) ≡ false)
+    → ScanInv prog text at2 marks [] [] [] [] [] None steps
+pw_jump_some prog text at at2 marks steps f reach cl s0 h lt le miss =
+    let lo = h.1 in
+    let lo2 : ListOk prog text at2 marks [] [] =
+      (lo.0, refl,
+       (λ p lp. ((λ e. absurd (omega (lo.3 p, e))), (λ i. absurd (omega (i.1))))),
+       (λ p. omega (lo.3 p)),
+       (λ x lx. absurd (omega (lx))), (λ x y a b. absurd (omega (b))), (λ x lx. absurd (omega (lx))),
+       (λ x lx. absurd (omega (lx)))) in
+    let mi : (s : ℕ) → at ≤ s → s < at2 → Miss f text s = λ s a b l. miss s a b in
+    let comp : Complete prog text [] [] None at2 at2 =
+      λ s ls lv p lp w wk.
+        let cases : (s < at) ⊎ (at ≤ s) = omega in
+        elim cases [
+          | inl sl ↦
+            let pa = walk_pass prog text p at2 at lp w 0 s wk (omega (sl)) (omega (lt)) in
+            let hs = h.6 s sl tt pa.0 pa.1 pa.2 pa.3 in
+            absurd (omega (hs.1))
+          | inr sg ↦
+            let wm = walk_miss prog reach f text s cl (mi s sg ls) p at2 w 0 s0 wk in
+            absurd (omega (wm.0, ls))
+        ] in
+    let earl : Earlier prog text None at2 =
+      λ s e p le2 lp mp w wk.
+        let cases : (e < at) ⊎ (at ≤ e) = omega in
+        elim cases [
+          | inl el ↦ h.7 s e p el lp mp w wk
+          | inr eg ↦
+            let se : s ≤ e = walk_le prog text p e w 0 s wk in
+            let c2 : (s < at) ⊎ (at ≤ s) = omega in
+            elim c2 [
+              | inl sl ↦
+                let pa = walk_pass prog text p e at lp w 0 s wk (omega (sl)) eg in
+                let hs = h.6 s sl tt pa.0 pa.1 pa.2 pa.3 in
+                absurd (omega (hs.1))
+              | inr sg ↦
+                let wm = walk_miss prog reach f text s cl (mi s sg (omega (se, le2))) p e w 0 s0 wk in
+                let st : StepIn prog reach f (get_or prog p Match) = cl p lp (wm.1 lp) in
+                absurd (subst (λ x. StepIn prog reach f x) mp st)
+            ]
+        ] in
+    let u2 : cost marks at2 ≤ length prog = omega (unset_le marks (suc at2), lo.0) in
+    let m2 : (at + 2) * length prog ≤ (at2 + 1) * length prog = mul_le_r (at + 2) (at2 + 1) (length prog) (omega (lt)) in
+    let m3 : (at + 2) * length prog ≡ (at + 1) * length prog + length prog = omega in
+    (omega (le), lo2, (λ x lx. absurd (omega (lx))), h.3, h.4, h.5, comp, earl, tt, omega (h.9, u2, m2, m3))
+
+pub pw_jump : (prog : List Inst) (text : List ℕ) (at at2 : ℕ) (marks : List ℕ) (steps : ℕ) (filt : Option (List ℕ))
+    → FilterOk prog filt
+    → ScanInv prog text at marks [] [] [] [] [] None steps × ScanPrio prog text at [] [] None
+    → at ≤ at2 → at2 ≤ length text → (filt ≡ None → at2 ≡ at)
+    → ((f : List ℕ) → filt ≡ Some f → (q : ℕ) → at ≤ q → q < at2 → in_ranges f (get_or text q 0) ≡ false)
+    → ScanInv prog text at2 marks [] [] [] [] [] None steps × ScanPrio prog text at2 [] [] None
+pw_jump prog text at at2 marks steps None ok h le le2 en miss =
+    subst (λ i. ScanInv prog text i marks [] [] [] [] [] None steps × ScanPrio prog text i [] [] None) (sym (en refl)) h
+pw_jump prog text at at2 marks steps (Some f) ok h le le2 en miss =
+    let cases : (at ≡ at2) ⊎ (at < at2) = omega (le) in
+    elim cases [
+      | inl e ↦ subst (λ i. ScanInv prog text i marks [] [] [] [] [] None steps × ScanPrio prog text i [] [] None) e h
+      | inr lt ↦
+        let sk = starts_skip_p prog ok.0 f text ok.1 ok.2 (at2 - at) at at2 (omega (le)) le2 (miss f refl) in
+        (pw_jump_some prog text at at2 marks steps f ok.0 ok.1 ok.2 h.0 lt le2 (miss f refl), h.1 ∙ sk)
+    ]

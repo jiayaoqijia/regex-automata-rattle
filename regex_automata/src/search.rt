@@ -6,7 +6,7 @@
 //! groups, which is tested against the crate.
 
 use super::parse;
-use super::{compile, pike_groups, pike_with, sorted_classes, Inst, Node};
+use super::{compile, groups_iter, pike_groups_with, pike_with_filter, sorted_classes, spans_iter, start_filter, Inst, Node};
 
 /// A slot that is not set.
 const UNSET: usize = usize::MAX;
@@ -18,7 +18,9 @@ pub struct Regex {
     prog: Vec<Inst>,
     names: Vec<Vec<u32>>,
     sorted: Vec<bool>,
+    filter: Option<Vec<u32>>,
     ghost fast: { specs.Flags prog sorted },
+    ghost skips: { specs.FilterOk prog filter },
 }
 
 /// Why `Regex::new` refused a pattern.
@@ -112,7 +114,8 @@ impl Regex {
             None => return Err(Error { kind: parse::TOO_BIG, at: 0 }),
         };
         let sorted = sorted_classes(&prog);
-        Ok(Regex { node: node, prog: prog, names: names, sorted: sorted })
+        let filter = start_filter(&prog);
+        Ok(Regex { node: node, prog: prog, names: names, sorted: sorted, filter: filter })
     }
 
     /// The tree of the pattern, on which `specs.Matches` defines what matches.
@@ -151,7 +154,7 @@ impl Regex {
     /// The leftmost-first match.
     pub fn find(&self, text: &str) -> Option<Match> {
         let d = decode(text);
-        let (found, _) = pike_with(&self.prog, &self.sorted, &d.chars);
+        let (found, _) = pike_with_filter(&self.prog, &self.sorted, &self.filter, &d.chars);
         match found {
             Some((s, e)) => Some(Match { start: offset(&d, s), end: offset(&d, e) }),
             None => None,
@@ -162,46 +165,37 @@ impl Regex {
     pub fn captures(&self, text: &str) -> Option<Captures> {
         let d = decode(text);
         let slots = self.slots_len();
-        match pike_groups(&self.prog, &self.sorted, &d.chars, 0, slots) {
+        match pike_groups_with(&self.prog, &self.sorted, &self.filter, &d.chars, 0, slots) {
             Some(found) => Some(self.to_bytes(&d, &found)),
             None => None,
         }
     }
 
-    /// The matches that do not overlap, from left to right. An empty match right after the end of the previous one
-    /// is skipped, as in the crate.
+    /// The matches that do not overlap, from left to right: the whole match of each of `captures_iter`'s, by
+    /// `spans_iter`, which is proved to give the first two slots of each of `specs.all_groups`.
     pub fn find_iter(&self, text: &str) -> Vec<Match> {
-        let all = self.captures_iter(text);
+        let d = decode(text);
+        let slots = self.slots_len();
+        let spans = spans_iter(&self.prog, &self.sorted, &self.filter, &d.chars, slots);
         let mut out: Vec<Match> = Vec::new();
-        for caps in all.iter() {
-            if let Some(m) = caps.get(0) {
-                out.push(m);
-            }
+        for sp in spans.iter() {
+            out.push(Match { start: offset(&d, sp.0), end: offset(&d, sp.1) });
         }
         out
     }
 
-    /// The matches that do not overlap, with their groups.
+    /// The matches that do not overlap, with their groups. The first search starts at character 0. After a match
+    /// that ends at `e`, the next search starts at `e`, an empty match included. If that search gives an empty match
+    /// at `e` again, it is skipped and the search starts again at `e + 1`. Each search is `pike_groups` from its start,
+    /// so each match is the leftmost-first one that starts there or later, with the groups of its way. The matches, as
+    /// positions of characters, are those of `groups_iter`, which is proved to give `specs.all_groups`.
     pub fn captures_iter(&self, text: &str) -> Vec<Captures> {
         let d = decode(text);
         let slots = self.slots_len();
+        let all = groups_iter(&self.prog, &self.sorted, &self.filter, &d.chars, slots);
         let mut out: Vec<Captures> = Vec::new();
-        let mut at: usize = 0;
-        let mut last_end: usize = UNSET;
-        while at <= d.chars.len() {
-            let found = match pike_groups(&self.prog, &self.sorted, &d.chars, at, slots) {
-                Some(f) => f,
-                None => break,
-            };
-            let s = match found.get(0) { Some(v) => *v, None => break };
-            let e = match found.get(1) { Some(v) => *v, None => break };
-            if s == e && e == last_end {
-                at = at.saturating_add(1);
-                continue;
-            }
-            out.push(self.to_bytes(&d, &found));
-            last_end = e;
-            at = e;
+        for found in all.iter() {
+            out.push(self.to_bytes(&d, found));
         }
         out
     }

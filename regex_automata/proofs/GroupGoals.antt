@@ -15,13 +15,15 @@ from Rattle.regex_automata.types use Char, Check, Explore, Frame, Inst, Match, R
 from Rattle.regex_automata.crate.needs use
     add_groups-loop-stack-init-goal, add_groups-loop-stack-preserved-2-goal, add_groups-loop-stack-preserved-3-goal,
     add_groups-loop-stack-preserved-goal, append_slots-loop-i-preserved-goal, append_slots-returns-goal,
-    pike_groups-in_bounds-prog-goal, pike_groups-loop-k-init-goal, pike_groups-loop-k-preserved-goal,
-    pike_groups-returns-clause-groups-goal, pike_groups-scan-init-goal, pike_groups-scan-preserved-goal,
+    pike_groups_with-in_bounds-prog-goal, pike_groups_with-loop-k-init-goal, pike_groups_with-loop-k-preserved-goal,
+    pike_groups_with-returns-clause-groups-goal, pike_groups_with-scan-init-goal, pike_groups_with-scan-preserved-goal,
     slots_of-loop-i-preserved-goal, load_slots-loop-i-preserved-goal, reset_slots-loop-i-preserved-goal
 from Rattle.regex_automata.crate.proofs.PikeGroups use
     AfterG, g_final_end, g_k_add, g_k_end, g_k_match, g_k_same, g_ready_add, g_ready_skip, g_scan_init, g_next,
     value_g_empty
 from Rattle.regex_automata.crate.proofs.PikeGoals use eqb_zero, rep_zero
+from Rattle.regex_automata.crate.proofs.FilterGoals use g_jump
+from Rattle.regex_automata.crate.proofs.FilterPike use len0_nil
 from Rattle.regex_automata.crate.proofs.PikePrio use and_false_l
 from Rattle.regex_automata.crate.proofs.Prio use and_false_r, cond_f, none_some
 from Rattle.regex_automata.crate.proofs.Sizes use false_true
@@ -297,8 +299,8 @@ pub g_final_empty_k : (prog : List Inst) (text : List ℕ) (from at : ℕ) (mark
 g_final_empty_k prog text from at marks cur sl nxt nxt_sl stack n f h e =
     sym (h.7 ∙ ap (λ o. orelse o (Some f)) (value_g_empty prog text at cur sl n e))
 
-pub pike_groups-scan-init {𝓁} : pike_groups-scan-init-goal {𝓁}
-pike_groups-scan-init known =
+pub pike_groups_with-scan-init {𝓁} : pike_groups_with-scan-init-goal {𝓁}
+pike_groups_with-scan-init known =
     let prog = known.args.prog.now in
     let text = known.args.text.now in
     let marks = known.vec!from_zero-marks.result in
@@ -306,12 +308,16 @@ pike_groups-scan-init known =
     let l : length marks ≡ length prog = known.vec!from_zero-marks.ensures.len ∙ known.len-n.ensures.value in
     let z : (p : ℕ) → get_or marks p 0 ≡ 0 =
       λ p. ap (λ m. get_or m p 0) known.vec!from_zero-marks.ensures.elements ∙ rep_zero n p in
+    let base : ScanG prog text known.args.from known.args.from marks [] [] [] [] [] None known.args.slots =
+      g_scan_init prog text known.args.from known.args.slots marks known.requires.from l z in
+    let j = known.jump-at.ensures in
     rw (known.new-cur.ensures.value, known.new-cur_sl.ensures.value, known.new-nxt.ensures.value,
         known.new-nxt_sl.ensures.value, known.new-stack.ensures.value)
-      (g_scan_init prog text known.args.from known.args.slots marks known.requires.from l z)
+      (g_jump prog text known.args.from known.args.from known.jump-at.result marks [] [] [] known.args.slots
+        known.args.filt.now known.requires.filter base j.within.0 j.within.1 j.none j.skipped)
 
-pub pike_groups-loop-k-init {𝓁} : pike_groups-loop-k-init-goal {𝓁}
-pike_groups-loop-k-init known =
+pub pike_groups_with-loop-k-init {𝓁} : pike_groups_with-loop-k-init-goal {𝓁}
+pike_groups_with-loop-k-init known =
     let prog = known.args.prog.now in
     let text = known.args.text.now in
     let from = known.args.from in
@@ -336,16 +342,16 @@ pike_groups-loop-k-init known =
             known.scan.nxt_sl known.scan.stack n fs.0 inv)
     ]
 
-pub pike_groups-in_bounds-prog {𝓁} : pike_groups-in_bounds-prog-goal {𝓁}
-pike_groups-in_bounds-prog known =
+pub pike_groups_with-in_bounds-prog {𝓁} : pike_groups_with-in_bounds-prog-goal {𝓁}
+pike_groups_with-in_bounds-prog known =
     let k = known.loop-k.k in
     let ev = elem_get known.if-is_none.cur k known.element-value.value
       (subst (λ m. get_elem? m k ≡ Some known.element-value.value) known.deref-p.ensures.value known.element-value.is) in
     let lkk : k < length known.if-is_none.cur = omega (known.loop-k-test.is, known.len.ensures.value) in
     rw (sym ev) (known.loop-k.invariant.4 k lkk)
 
-pub pike_groups-loop-k-preserved {𝓁} : pike_groups-loop-k-preserved-goal {𝓁}
-pike_groups-loop-k-preserved known =
+pub pike_groups_with-loop-k-preserved {𝓁} : pike_groups_with-loop-k-preserved-goal {𝓁}
+pike_groups_with-loop-k-preserved known =
     let prog = known.args.prog.now in
     let text = known.args.text.now in
     let from = known.args.from in
@@ -420,8 +426,8 @@ pike_groups-loop-k-preserved known =
         rw (known.k.is, way.marks-is, way.nxt-is, way.nxt_sl-is, way.stack-is) (same lnone)
     ]
 
-pub pike_groups-scan-preserved {𝓁} : pike_groups-scan-preserved-goal {𝓁}
-pike_groups-scan-preserved known =
+pub pike_groups_with-scan-preserved {𝓁} : pike_groups_with-scan-preserved-goal {𝓁}
+pike_groups_with-scan-preserved known =
     let prog = known.args.prog.now in
     let text = known.args.text.now in
     let from = known.args.from in
@@ -456,13 +462,38 @@ pike_groups-scan-preserved known =
         | inl ok ↦ ok
         | inr e ↦ absurd (ne e)
       ] in
-    rw (known.swap.ensures.value, known.swap-2.ensures.value, known.clear.ensures.empties, known.clear-2.ensures.empties,
-        known.at.is)
-      (g_next prog text from at known.loop-k.marks known.loop-k.nxt known.loop-k.nxt_sl known.loop-k.stack
-        known.after-loop-k.found n after lt)
+    let marks = known.loop-k.marks in
+    let c2 = known.borrow-swap.new in
+    let s2 = known.borrow-swap-3.new in
+    let found = known.after-loop-k.found in
+    let base : ScanG prog text from known.at.result marks c2 s2 known.borrow-clear.new known.borrow-clear-2.new
+        known.loop-k.stack found n =
+      rw (known.swap.ensures.value, known.swap-2.ensures.value, known.clear.ensures.empties, known.clear-2.ensures.empties,
+          known.at.is)
+        (g_next prog text from at marks known.loop-k.nxt known.loop-k.nxt_sl known.loop-k.stack found n after lt) in
+    elim known.after-if-is_none.branch [
+      | inl way ↦
+        let fn = opt_none found known.is_none-2.result known.is_none-2.ensures.value way.if-is_none-2.is in
+        let l0 = eqb_zero (length c2) way.is_empty-then-is_none.result way.is_empty-then-is_none.ensures.value
+          way.if-is_empty-then-is_none.is in
+        let ce : c2 ≡ [] = len0_nil c2 l0 in
+        let se : s2 ≡ [] = len0_nil s2 (grind (base.2.1, l0)) in
+        let b1 = subst (λ c. ScanG prog text from known.at.result marks c s2 known.borrow-clear.new
+            known.borrow-clear-2.new known.loop-k.stack found n) ce base in
+        let b2 = subst (λ c. ScanG prog text from known.at.result marks [] c known.borrow-clear.new
+            known.borrow-clear-2.new known.loop-k.stack found n) se b1 in
+        let b3 = subst (λ c. ScanG prog text from known.at.result marks [] [] known.borrow-clear.new
+            known.borrow-clear-2.new known.loop-k.stack c n) fn b2 in
+        let j = way.jump-at-then-is_empty.ensures in
+        let r = g_jump prog text from known.at.result way.jump-at-then-is_empty.result marks known.borrow-clear.new
+          known.borrow-clear-2.new known.loop-k.stack n known.args.filt.now known.requires.filter b3 j.within.0 j.within.1
+          j.none j.skipped in
+        rw (way.at-is, ce, se, fn) r
+      | inr way ↦ rw (way.at-is) base
+    ]
 
-pub pike_groups-returns-clause-groups {𝓁} : pike_groups-returns-clause-groups-goal {𝓁}
-pike_groups-returns-clause-groups known =
+pub pike_groups_with-returns-clause-groups {𝓁} : pike_groups_with-returns-clause-groups-goal {𝓁}
+pike_groups_with-returns-clause-groups known =
     let prog = known.args.prog.now in
     let text = known.args.text.now in
     let from = known.args.from in

@@ -1,0 +1,126 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The prefilter. From a point among the closed set `reach`, at a position whose character is not in `f`, no way
+-- gives anything: every point that it passes before it reads is in the set, none is the end, and each that reads
+-- wants a character of `f`. So the starts at such positions can be skipped.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use None, Option, Some, ⊤
+from Rattle.regex_automata.specs use
+    StartClosed, StepIn, eps_g, eps_step_g, has, holds, in_ranges, leaf_g, orelse, seen, starts_g, unset_slot, upto, way_g,
+    without
+from Rattle.regex_automata.types use Char, Check, Inst, Match, Save, Split
+from Rattle.regex_automata.crate.proofs.Prio use and_false_r, cond_f, f_t
+from Rattle.regex_automata.crate.proofs.PikePrio use and_false_l
+from Rattle.regex_automata.crate.proofs.GPrio use starts_g_more, starts_g_last
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length, replicate, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub none_l : Option (List ℕ)
+none_l = None
+
+pub cond_none : (b : Bool) → cond b (none_l) none_l ≡ none_l
+cond_none true = refl
+cond_none false = refl
+
+
+-- The character at `at` is not in `f`, or there is none.
+abbrev pub Miss : (f : List ℕ) (text : List ℕ) (at : ℕ) → Type 0
+Miss f text at = at < length text → in_ranges f (get_or text at 0) ≡ false
+
+pub miss_char : (f r : List ℕ) (text : List ℕ) (at : ℕ) → Miss f text at
+    → ((c : ℕ) → in_ranges r c ≡ true → in_ranges f c ≡ true)
+    → (ltb at (length text) && in_ranges r (get_or text at 0)) ≡ false
+miss_char f r text at m sub =
+    let cases : (at < length text) ⊎ (length text ≤ at) = omega in
+    elim cases [
+      | inl lt ↦
+        let b : Bool = in_ranges r (get_or text at 0) in
+        let no : in_ranges r (get_or text at 0) ≡ false = go b refl lt in
+        and_false_r (ltb at (length text)) (in_ranges r (get_or text at 0)) no
+      | inr ge ↦
+        let lf : ltb at (length text) ≡ false = grind in
+        and_false_l (ltb at (length text)) (in_ranges r (get_or text at 0)) lf
+    ]
+  where
+    go : (b : Bool) → in_ranges r (get_or text at 0) ≡ b → at < length text → in_ranges r (get_or text at 0) ≡ false
+    go false e lt = e
+    go true e lt = absurd (f_t (sym (m lt) ∙ sub (get_or text at 0) e))
+
+-- One point's turn gives nothing, if what it leads to gives nothing.
+pub step_none : (prog : List Inst) (reach : List Bool) (f text : List ℕ) (at : ℕ)
+    (rec : ℕ → List ℕ → List ℕ → Option (List ℕ)) (cont : ℕ → List ℕ → Option (List ℕ)) (q : ℕ) (rem sl : List ℕ)
+    (x : Inst) → StepIn prog reach f x → Miss f text at
+    → ((y : ℕ) (r s : List ℕ) → seen prog reach y → rec y r s ≡ None)
+    → eps_step_g rec text at cont q rem sl x ≡ None
+step_none prog reach f text at rec cont q rem sl (Char r nx) h m ih =
+    cond_f (ltb at (length text) && in_ranges r (get_or text at 0)) (cont nx sl) None (miss_char f r text at m h)
+step_none prog reach f text at rec cont q rem sl (Check kind nx) h m ih =
+    ap (λ o. cond (holds kind text at) o None) (ih nx (without q rem) sl h) ∙ cond_none (holds kind text at)
+step_none prog reach f text at rec cont q rem sl (Split a b) h m ih =
+    ap (λ o. orelse o (rec b (without q rem) sl)) (ih a (without q rem) sl h.0)
+      ∙ ih b (without q rem) sl h.1
+step_none prog reach f text at rec cont q rem sl (Save g nx) h m ih = ih nx (without q rem) (set sl g at) h
+step_none prog reach f text at rec cont q rem sl Match h m ih = absurd h
+
+-- From a point among them, no way gives anything at such a position.
+pub eps_miss : (prog : List Inst) (reach : List Bool) (f text : List ℕ) (at : ℕ) → StartClosed prog reach f
+    → Miss f text at → (k : ℕ) (cont : ℕ → List ℕ → Option (List ℕ)) (q : ℕ) (rem sl : List ℕ) → seen prog reach q
+    → eps_g k prog text at cont q rem sl ≡ None
+eps_miss prog reach f text at cl m zero cont q rem sl sq = refl
+eps_miss prog reach f text at cl m (suc k) cont q rem sl sq =
+    let cases : (q < length prog) ⊎ (length prog ≤ q) = omega in
+    elim cases [
+      | inl lt ↦
+        let st : StepIn prog reach f (get_or prog q Match) = cl q lt (sq lt) in
+        let inner : eps_step_g (λ y r s. eps_g k prog text at cont y r s) text at cont q rem sl (get_or prog q Match) ≡ None =
+          step_none prog reach f text at (λ y r s. eps_g k prog text at cont y r s) cont q rem sl (get_or prog q Match)
+            st m (λ y r s sy. eps_miss prog reach f text at cl m k cont y r s sy) in
+        ap (λ o. cond (has rem q && ltb q (length prog)) o None) inner ∙ cond_none (has rem q && ltb q (length prog))
+      | inr ge ↦
+        let lf : ltb q (length prog) ≡ false = grind in
+        cond_f (has rem q && ltb q (length prog))
+          (eps_step_g (λ y r s. eps_g k prog text at cont y r s) text at cont q rem sl (get_or prog q Match)) None
+          (and_false_r (has rem q) (ltb q (length prog)) lf)
+    ]
+
+pub way_miss : (prog : List Inst) (reach : List Bool) (f text : List ℕ) (at : ℕ) → StartClosed prog reach f
+    → Miss f text at → seen prog reach 0 → (m : ℕ) (sl : List ℕ) → way_g m prog text at 0 sl ≡ None
+way_miss prog reach f text at cl mi s0 zero sl =
+    eps_miss prog reach f text at cl mi (length prog) (λ nx t. None) 0 (upto (length prog)) sl s0
+way_miss prog reach f text at cl mi s0 (suc m) sl =
+    eps_miss prog reach f text at cl mi (length prog) (λ nx t. way_g m prog text (suc at) nx t) 0 (upto (length prog))
+      sl s0
+
+-- The starts from `at` on give what those from `at2` on give, if no position between them is in `f`.
+pub starts_skip : (prog : List Inst) (reach : List Bool) (f text : List ℕ) (n : ℕ) → StartClosed prog reach f
+    → seen prog reach 0 → (d at at2 : ℕ) → at + d ≡ at2 → at2 ≤ length text
+    → ((q : ℕ) → at ≤ q → q < at2 → in_ranges f (get_or text q 0) ≡ false)
+    → starts_g (length text - at) prog text at n ≡ starts_g (length text - at2) prog text at2 n
+starts_skip prog reach f text n cl s0 zero at at2 e le miss =
+    ap (λ i. starts_g (length text - i) prog text i n) (omega (e))
+starts_skip prog reach f text n cl s0 (suc d) at at2 e le miss =
+    let lt : at < length text = omega (e, le) in
+    let mi : Miss f text at = λ l. miss at omega (omega (e)) in
+    let w = way_miss prog reach f text at cl mi s0 (length text - at) (replicate n unset_slot) in
+    starts_g_more prog text at n lt
+      ∙ ap (λ o. orelse o (starts_g (length text - suc at) prog text (suc at) n)) w
+      ∙ starts_skip prog reach f text n cl s0 d (suc at) at2 (omega (e)) le (λ q a b. miss q (omega (a)) b)
+
+-- `in_ranges` of two lists, the first with its ranges whole.
+pub in_ranges_app : (l r : List ℕ) (c k : ℕ) → length l ≡ 2 * k → in_ranges (l ++ r) c ≡ (in_ranges l c || in_ranges r c)
+in_ranges_app [] r c k e = refl
+in_ranges_app (lo ∷ []) r c k e = absurd omega
+in_ranges_app (lo ∷ hi ∷ rest) r c zero e = absurd omega
+in_ranges_app (lo ∷ hi ∷ rest) r c (suc k) e =
+    let ih = in_ranges_app rest r c k omega in
+    rw (ih) (or_assoc (leb lo c && leb c hi) (in_ranges rest c) (in_ranges r c))
+  where
+    or_assoc : (a b d : Bool) → (a || (b || d)) ≡ ((a || b) || d)
+    or_assoc true b d = refl
+    or_assoc false b d = refl
