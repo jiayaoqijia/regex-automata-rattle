@@ -10,17 +10,21 @@ pub mod Entry
 pub mod Ranges
 pub mod Sorted
 pub mod Prio
+pub mod GPrio
 pub mod SortedGoals
 pub mod Holds
 pub mod Lists
 pub mod AddPrio
+pub mod AddGroups
 pub mod Add
 pub mod Walks
 pub mod Pike
 pub mod PikePrio
+pub mod PikeGroups
 pub mod PikeGoals
 pub mod Ends
 pub mod FindGoals
+pub mod GroupGoals
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.regex_automata.crate.proofs.Sizes use

@@ -1,0 +1,290 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The scan of `pike_groups` keeps `ScanG` and `LoopKG`: what is left of the leftmost-first match with its groups is
+-- what the list gives, then what the starts not yet added give.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use None, Option, Some, ⊤
+from Rattle.regex_automata.specs use
+    Follows, GroupList, In, LoopKG, MarksBelow, ScanG, after_g, eps_g, first_groups, in_ranges, later_g, leaf_g, listed,
+    next_g, orelse, starts_g, unset_slot, upto, value_g, way_g
+from Rattle.regex_automata.types use Char, Check, Explore, Frame, Inst, Match, Restore, Save, Split
+from Rattle.regex_automata.crate.proofs.Prio use cond_f, cond_t, f_t, none_some, orelse_assoc, orelse_none_r
+from Rattle.regex_automata.crate.proofs.GPrio use
+    le_mul, starts_g_last, starts_g_more, value_g_take, way_g_unfold
+from Rattle.regex_automata.crate.proofs.PikePrio use orelse_left, orelse_right, orelse_some_cases, some_or
+from native.Bool use eqb, leb, ltb
+from native.List use
+    drop, drop-take, get_or, length, length-drop, length-replicate, length-take_of_le, replicate, take, take-take,
+    take_of_length-le
+from native.Nat use suc-mul
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- After the threads of position `at` are stepped: what is left is what the next list gives, then the starts after `at`.
+abbrev pub AfterG : (prog : List Inst) (text : List ℕ) (from at : ℕ) (marks nxt nxt_sl : List ℕ) (stack : List Frame)
+    (found : Option (List ℕ)) (n : ℕ) → Type 0
+AfterG prog text from at marks nxt nxt_sl stack found n =
+    (from ≤ at) × (at ≤ length text) × GroupList prog text (at + 1) marks nxt nxt_sl n × (stack ≡ [])
+      × (first_groups prog text from n ≡ orelse (value_g prog text (suc at) nxt nxt_sl n) (after_g prog text found at n))
+      × (length text ≤ at → nxt ≡ [])
+
+-- ---- Small facts
+
+pub value_g_empty : (prog : List Inst) (text : List ℕ) (at : ℕ) (ps ss : List ℕ) (n : ℕ) → length ps ≡ 0
+    → value_g prog text at ps ss n ≡ None
+value_g_empty prog text at [] ss n e = refl
+value_g_empty prog text at (x ∷ ps) ss n e = absurd omega
+
+-- A prefix that gives something: the whole list gives the same.
+pub value_g_prefix : (prog : List Inst) (text : List ℕ) (at : ℕ) (ps ss : List ℕ) (n j : ℕ) (f : List ℕ)
+    → value_g prog text at (take j ps) (take (j * n) ss) n ≡ Some f → value_g prog text at ps ss n ≡ Some f
+value_g_prefix prog text at ps ss n zero f e = absurd (none_some f e)
+value_g_prefix prog text at [] ss n (suc j) f e = absurd (none_some f e)
+value_g_prefix prog text at (x ∷ ps) ss n (suc j) f e =
+    let cont = next_g prog text at in
+    let m : suc j * n ≡ j * n + n = suc-mul j n in
+    let t1 : take n (take (suc j * n) ss) ≡ take n ss = take-take n (suc j * n) ss ∙ ap (λ i. take i ss) (omega (m)) in
+    let t2 : drop n (take (suc j * n) ss) ≡ take (j * n) (drop n ss) =
+      drop-take n (suc j * n) ss ∙ ap (λ i. take i (drop n ss)) (omega (m)) in
+    let hd = leaf_g text at cont (get_or prog x Match) (take n ss) in
+    let rest = value_g prog text at (take j ps) (take (j * n) (drop n ss)) n in
+    let e' : orelse hd rest ≡ Some f =
+      sym (ap (λ t. orelse (leaf_g text at cont (get_or prog x Match) t)
+              (value_g prog text at (take j ps) (drop n (take (suc j * n) ss)) n)) t1
+            ∙ ap (λ d. orelse hd (value_g prog text at (take j ps) d n)) t2) ∙ e in
+    elim (orelse_some_cases hd rest f e') [
+      | inl h ↦ orelse_left hd (value_g prog text at ps (drop n ss) n) f h
+      | inr h ↦ orelse_right hd (value_g prog text at ps (drop n ss) n) f h.0
+          (value_g_prefix prog text at ps (drop n ss) n j f h.1)
+    ]
+
+pub after_later_g : (prog : List Inst) (text : List ℕ) (found : Option (List ℕ)) (at n : ℕ) → at < length text
+    → after_g prog text found at n ≡ later_g prog text found (at + 1) n
+after_later_g prog text None at n lt =
+    let t : ltb at (length text) ≡ true = grind in
+    let e : suc at ≡ at + 1 = omega in
+    cond_t (ltb at (length text)) (starts_g (length text - suc at) prog text (suc at) n) None t
+      ∙ ap (λ i. starts_g (length text - i) prog text i n) e
+after_later_g prog text (Some f) at n lt = refl
+
+pub after_end_g : (prog : List Inst) (text : List ℕ) (found : Option (List ℕ)) (at n : ℕ) → at ≡ length text
+    → after_g prog text found at n ≡ found
+after_end_g prog text None at n e =
+    let t : ltb at (length text) ≡ false = grind in
+    cond_f (ltb at (length text)) (starts_g (length text - suc at) prog text (suc at) n) None t
+after_end_g prog text (Some f) at n e = refl
+
+-- The start `at` and those after it.
+pub starts_head_g : (prog : List Inst) (text : List ℕ) (at n : ℕ) → at ≤ length text
+    → starts_g (length text - at) prog text at n
+      ≡ orelse (eps_g (length prog) prog text at (next_g prog text at) 0 (upto (length prog)) (replicate n unset_slot))
+          (after_g prog text None at n)
+starts_head_g prog text at n le =
+    let u = replicate n unset_slot in
+    let x = eps_g (length prog) prog text at (next_g prog text at) 0 (upto (length prog)) u in
+    let w : way_g (length text - at) prog text at 0 u ≡ x = way_g_unfold prog text at 0 u le in
+    let cases : (at < length text) ⊎ (length text ≤ at) = omega in
+    elim cases [
+      | inl lt ↦
+        let t : ltb at (length text) ≡ true = grind in
+        starts_g_more prog text at n lt
+          ∙ ap (λ o. orelse o (starts_g (length text - suc at) prog text (suc at) n)) w
+          ∙ ap (λ o. orelse x o) (sym (cond_t (ltb at (length text)) (starts_g (length text - suc at) prog text (suc at) n) None t))
+      | inr ge ↦
+        let t : ltb at (length text) ≡ false = grind in
+        starts_g_last prog text at n ge ∙ w ∙ sym (orelse_none_r x)
+          ∙ ap (λ o. orelse x o) (sym (cond_f (ltb at (length text)) (starts_g (length text - suc at) prog text (suc at) n) None t))
+    ]
+
+-- The list of the next position, still empty.
+pub list_next : (prog : List Inst) (text : List ℕ) (at : ℕ) (marks cur sl : List ℕ) (n : ℕ)
+    → GroupList prog text at marks cur sl n → GroupList prog text (at + 1) marks [] [] n
+list_next prog text at marks cur sl n l =
+    let z : length (the_empty) * n ≡ 0 = omega in
+    (l.0, sym z, (λ q. omega (l.2 q)), (λ z2 lz. absurd omega), (λ x lx mx li. absurd (omega (l.2 x, mx))),
+     (λ x lx mx y ly f. absurd (omega (l.2 x, mx))))
+  where
+    the_empty : List ℕ
+    the_empty = []
+
+-- ---- The steps of the scan
+
+pub g_scan_init : (prog : List Inst) (text : List ℕ) (from n : ℕ) (marks : List ℕ) → from ≤ length text
+    → length marks ≡ length prog → ((p : ℕ) → get_or marks p 0 ≡ 0)
+    → ScanG prog text from from marks [] [] [] [] [] None n
+g_scan_init prog text from n marks le lm z =
+    let e0 : length (the_empty) * n ≡ 0 = omega in
+    (omega, le, (lm, sym e0, (λ q. omega (z q)), (λ z2 lz. absurd omega), (λ x lx mx li. absurd (omega (z x, mx))),
+       (λ x lx mx y ly f. absurd (omega (z x, mx)))),
+     refl, refl, refl, refl)
+  where
+    the_empty : List ℕ
+    the_empty = []
+
+pub g_k_start : (prog : List Inst) (text : List ℕ) (from at : ℕ) (marks cur sl nxt nxt_sl : List ℕ) (stack : List Frame)
+    (found : Option (List ℕ)) (n : ℕ)
+    → from ≤ at → at ≤ length text → GroupList prog text at marks cur sl n → nxt ≡ [] → nxt_sl ≡ [] → stack ≡ []
+    → first_groups prog text from n ≡ orelse (value_g prog text at cur sl n) (after_g prog text found at n)
+    → LoopKG prog text from at 0 marks cur sl nxt nxt_sl stack found n
+g_k_start prog text from at marks cur sl nxt nxt_sl stack found n fa al l en es est fe =
+    (fa, al, omega, l.1, (λ z lz. (l.3 z lz).0),
+     subst (λ q. GroupList prog text (at + 1) marks q nxt_sl n) (sym en)
+       (subst (λ q. GroupList prog text (at + 1) marks [] q n) (sym es) (list_next prog text at marks cur sl n l)),
+     est, fe, ap (λ q. value_g prog text (suc at) q nxt_sl n) (sym en), (λ ge. en))
+
+pub g_ready_add : (prog : List Inst) (text : List ℕ) (from at : ℕ) (marks0 cur0 sl0 nxt nxt_sl : List ℕ)
+    (stack0 : List Frame) (n : ℕ) (marks cur sl sc : List ℕ) (stack : List Frame)
+    → ScanG prog text from at marks0 cur0 sl0 nxt nxt_sl stack0 None n
+    → sc ≡ replicate n unset_slot
+    → stack ≡ [] → GroupList prog text at marks cur sl (length sc)
+    → value_g prog text at cur sl (length sc)
+      ≡ orelse (value_g prog text at cur0 sl0 (length sc))
+          (eps_g (length prog) prog text at (next_g prog text at) 0 (upto (length prog)) sc)
+    → LoopKG prog text from at 0 marks cur sl nxt nxt_sl stack None n
+g_ready_add prog text from at marks0 cur0 sl0 nxt nxt_sl stack0 n marks cur sl sc stack h esc est l a =
+    let ln : length sc ≡ n = ap (λ s. length s) esc ∙ length-replicate n unset_slot in
+    let l' = subst (λ m. GroupList prog text at marks cur sl m) ln l in
+    let a' : value_g prog text at cur sl n
+        ≡ orelse (value_g prog text at cur0 sl0 n)
+            (eps_g (length prog) prog text at (next_g prog text at) 0 (upto (length prog)) (replicate n unset_slot)) =
+      subst (λ m. value_g prog text at cur sl m ≡ orelse (value_g prog text at cur0 sl0 m)
+          (eps_g (length prog) prog text at (next_g prog text at) 0 (upto (length prog)) (replicate n unset_slot))) ln
+        (subst (λ s. value_g prog text at cur sl (length sc) ≡ orelse (value_g prog text at cur0 sl0 (length sc))
+            (eps_g (length prog) prog text at (next_g prog text at) 0 (upto (length prog)) s)) esc a) in
+    let x = eps_g (length prog) prog text at (next_g prog text at) 0 (upto (length prog)) (replicate n unset_slot) in
+    let v0 = value_g prog text at cur0 sl0 n in
+    let fe : first_groups prog text from n ≡ orelse (value_g prog text at cur sl n) (after_g prog text None at n) =
+      h.6 ∙ ap (λ o. orelse v0 o) (starts_head_g prog text at n h.1)
+        ∙ sym (orelse_assoc v0 x (after_g prog text None at n))
+        ∙ ap (λ o. orelse o (after_g prog text None at n)) (sym a') in
+    g_k_start prog text from at marks cur sl nxt nxt_sl stack None n h.0 h.1 l' h.3 h.4 est fe
+
+pub g_ready_skip : (prog : List Inst) (text : List ℕ) (from at : ℕ) (marks cur sl nxt nxt_sl : List ℕ)
+    (stack : List Frame) (n : ℕ) (f : List ℕ)
+    → ScanG prog text from at marks cur sl nxt nxt_sl stack (Some f) n
+    → LoopKG prog text from at 0 marks cur sl nxt nxt_sl stack (Some f) n
+g_ready_skip prog text from at marks cur sl nxt nxt_sl stack n f h =
+    g_k_start prog text from at marks cur sl nxt nxt_sl stack (Some f) n h.0 h.1 h.2 h.3 h.4 h.5 h.6
+
+-- A thread that gives nothing.
+pub g_k_same : (prog : List Inst) (text : List ℕ) (from at k : ℕ) (marks cur sl nxt nxt_sl : List ℕ) (stack : List Frame)
+    (found : Option (List ℕ)) (n : ℕ)
+    → LoopKG prog text from at k marks cur sl nxt nxt_sl stack found n → k < length cur
+    → leaf_g text at (next_g prog text at) (get_or prog (get_or cur k 0) Match) (take n (drop (k * n) sl)) ≡ None
+    → LoopKG prog text from at (k + 1) marks cur sl nxt nxt_sl stack found n
+g_k_same prog text from at k marks cur sl nxt nxt_sl stack found n h lk e =
+    let vk = value_g prog text at (take k cur) (take (k * n) sl) n in
+    let ek : k + 1 ≡ suc k = omega in
+    (h.0, h.1, omega (lk), h.3, h.4, h.5, h.6, h.7,
+     ap (λ j. value_g prog text at (take j cur) (take (j * n) sl) n) ek
+       ∙ value_g_take prog text at cur sl k n h.3 lk
+       ∙ ap (λ o. orelse vk o) e ∙ orelse_none_r vk ∙ h.8,
+     h.9)
+
+-- A thread that reads its character: its way goes on in the next list, with its slots.
+pub g_k_add : (prog : List Inst) (text : List ℕ) (from at k : ℕ) (marks cur sl nxt nxt_sl : List ℕ) (stack : List Frame)
+    (found : Option (List ℕ)) (n : ℕ) (r : List ℕ) (nx : ℕ) (sc marks' nxt' nxt_sl' : List ℕ) (stack' : List Frame)
+    → LoopKG prog text from at k marks cur sl nxt nxt_sl stack found n → k < length cur
+    → get_or prog (get_or cur k 0) Match ≡ Char r nx → at < length text → in_ranges r (get_or text at 0) ≡ true
+    → sc ≡ take n (drop (k * n) sl)
+    → stack' ≡ [] → GroupList prog text (at + 1) marks' nxt' nxt_sl' (length sc)
+    → value_g prog text (at + 1) nxt' nxt_sl' (length sc)
+      ≡ orelse (value_g prog text (at + 1) nxt nxt_sl (length sc))
+          (eps_g (length prog) prog text (at + 1) (next_g prog text (at + 1)) nx (upto (length prog)) sc)
+    → LoopKG prog text from at (k + 1) marks' cur sl nxt' nxt_sl' stack' found n
+g_k_add prog text from at k marks cur sl nxt nxt_sl stack found n r nx sc marks' nxt' nxt_sl' stack' h lk ec lt hit esc
+    est l a =
+    let m1 : suc k * n ≤ length cur * n = le_mul (suc k) (length cur) n lk in
+    let sm : suc k * n ≡ k * n + n = suc-mul k n in
+    let ln : length sc ≡ n =
+      ap (λ s. length s) esc ∙ length-take_of_le n (drop (k * n) sl) (omega (length-drop (k * n) sl, h.3, m1, sm)) in
+    let ea : at + 1 ≡ suc at = omega in
+    let l' = subst (λ m. GroupList prog text (at + 1) marks' nxt' nxt_sl' m) ln l in
+    let x = eps_g (length prog) prog text (suc at) (next_g prog text (suc at)) nx (upto (length prog)) sc in
+    let a1 : value_g prog text (at + 1) nxt' nxt_sl' n
+        ≡ orelse (value_g prog text (at + 1) nxt nxt_sl n)
+            (eps_g (length prog) prog text (at + 1) (next_g prog text (at + 1)) nx (upto (length prog)) sc) =
+      subst (λ m. value_g prog text (at + 1) nxt' nxt_sl' m ≡ orelse (value_g prog text (at + 1) nxt nxt_sl m)
+          (eps_g (length prog) prog text (at + 1) (next_g prog text (at + 1)) nx (upto (length prog)) sc)) ln a in
+    let a2 : value_g prog text (suc at) nxt' nxt_sl' n ≡ orelse (value_g prog text (suc at) nxt nxt_sl n) x =
+      subst (λ i. value_g prog text i nxt' nxt_sl' n ≡ orelse (value_g prog text i nxt nxt_sl n)
+          (eps_g (length prog) prog text i (next_g prog text i) nx (upto (length prog)) sc)) ea a1 in
+    let c : (ltb at (length text) && in_ranges r (get_or text at 0)) ≡ true = rw (hit) grind in
+    let row = take n (drop (k * n) sl) in
+    let lf : leaf_g text at (next_g prog text at) (get_or prog (get_or cur k 0) Match) row ≡ x =
+      ap (λ i. leaf_g text at (next_g prog text at) i row) ec
+        ∙ cond_t (ltb at (length text) && in_ranges r (get_or text at 0)) (next_g prog text at nx row) None c
+        ∙ ap (λ s. next_g prog text at nx s) (sym esc)
+        ∙ way_g_unfold prog text (suc at) nx sc (omega (lt)) in
+    let vk = value_g prog text at (take k cur) (take (k * n) sl) n in
+    let ek : k + 1 ≡ suc k = omega in
+    (h.0, h.1, omega (lk), h.3, h.4, l', est, h.7,
+     ap (λ j. value_g prog text at (take j cur) (take (j * n) sl) n) ek
+       ∙ value_g_take prog text at cur sl k n h.3 lk
+       ∙ ap (λ o. orelse vk o) lf
+       ∙ ap (λ v. orelse v x) h.8
+       ∙ sym a2,
+     λ ge. absurd omega)
+
+-- A thread at its end: no later thread counts.
+pub g_k_match : (prog : List Inst) (text : List ℕ) (from at k : ℕ) (marks cur sl nxt nxt_sl : List ℕ) (stack : List Frame)
+    (found : Option (List ℕ)) (n : ℕ)
+    → LoopKG prog text from at k marks cur sl nxt nxt_sl stack found n → k < length cur
+    → get_or prog (get_or cur k 0) Match ≡ Match
+    → AfterG prog text from at marks nxt nxt_sl stack (Some (take n (drop (k * n) sl))) n
+g_k_match prog text from at k marks cur sl nxt nxt_sl stack found n h lk me =
+    let row = take n (drop (k * n) sl) in
+    let vk = value_g prog text at (take k cur) (take (k * n) sl) n in
+    let vn = value_g prog text (suc at) nxt nxt_sl n in
+    let y = some_or vn row in
+    let vt : value_g prog text at (take (suc k) cur) (take (suc k * n) sl) n ≡ Some y.0 =
+      value_g_take prog text at cur sl k n h.3 lk
+        ∙ ap (λ i. orelse vk (leaf_g text at (next_g prog text at) i row)) me
+        ∙ ap (λ v. orelse v (Some row)) h.8 ∙ y.1 in
+    let vp = value_g_prefix prog text at cur sl n (suc k) y.0 vt in
+    (h.0, h.1, h.5, h.6, h.7 ∙ ap (λ v. orelse v (after_g prog text found at n)) vp ∙ sym y.1, h.9)
+
+-- All threads stepped.
+pub g_k_end : (prog : List Inst) (text : List ℕ) (from at k : ℕ) (marks cur sl nxt nxt_sl : List ℕ) (stack : List Frame)
+    (found : Option (List ℕ)) (n : ℕ)
+    → LoopKG prog text from at k marks cur sl nxt nxt_sl stack found n → length cur ≤ k
+    → AfterG prog text from at marks nxt nxt_sl stack found n
+g_k_end prog text from at k marks cur sl nxt nxt_sl stack found n h le =
+    let m1 : length cur * n ≤ k * n = le_mul (length cur) k n le in
+    let t1 : take k cur ≡ cur = take_of_length-le cur le in
+    let t2 : take (k * n) sl ≡ sl = take_of_length-le sl (omega (h.3, m1)) in
+    let v : value_g prog text at cur sl n ≡ value_g prog text (suc at) nxt nxt_sl n =
+      ap (λ c. value_g prog text at c sl n) (sym t1) ∙ ap (λ c. value_g prog text at (take k cur) c n) (sym t2) ∙ h.8 in
+    (h.0, h.1, h.5, h.6, h.7 ∙ ap (λ o. orelse o (after_g prog text found at n)) v, h.9)
+
+pub g_next : (prog : List Inst) (text : List ℕ) (from at : ℕ) (marks nxt nxt_sl : List ℕ) (stack : List Frame)
+    (found : Option (List ℕ)) (n : ℕ)
+    → AfterG prog text from at marks nxt nxt_sl stack found n → at < length text
+    → ScanG prog text from (at + 1) marks nxt nxt_sl [] [] stack found n
+g_next prog text from at marks nxt nxt_sl stack found n h lt =
+    let ea : suc at ≡ at + 1 = omega in
+    (omega (h.0), omega (lt), h.2, refl, refl, h.3,
+     h.4 ∙ ap (λ i. orelse (value_g prog text i nxt nxt_sl n) (after_g prog text found at n)) ea
+       ∙ ap (λ o. orelse (value_g prog text (at + 1) nxt nxt_sl n) o) (after_later_g prog text found at n lt))
+
+-- ---- The ends of the scan
+
+pub g_final_empty : (prog : List Inst) (text : List ℕ) (from at : ℕ) (marks cur sl nxt nxt_sl : List ℕ)
+    (stack : List Frame) (n : ℕ) (f : List ℕ)
+    → ScanG prog text from at marks cur sl nxt nxt_sl stack (Some f) n → length cur ≡ 0
+    → Some f ≡ first_groups prog text from n
+g_final_empty prog text from at marks cur sl nxt nxt_sl stack n f h e =
+    sym (h.6 ∙ ap (λ o. orelse o (Some f)) (value_g_empty prog text at cur sl n e))
+
+pub g_final_end : (prog : List Inst) (text : List ℕ) (from at : ℕ) (marks nxt nxt_sl : List ℕ) (stack : List Frame)
+    (found : Option (List ℕ)) (n : ℕ)
+    → AfterG prog text from at marks nxt nxt_sl stack found n → at ≡ length text
+    → found ≡ first_groups prog text from n
+g_final_end prog text from at marks nxt nxt_sl stack found n h e =
+    let en : nxt ≡ [] = h.5 (omega (e)) in
+    sym (h.4 ∙ ap (λ c. orelse (value_g prog text (suc at) c nxt_sl n) (after_g prog text found at n)) en
+      ∙ after_end_g prog text found at n e)

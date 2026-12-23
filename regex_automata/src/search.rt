@@ -6,7 +6,7 @@
 //! groups, which is tested against the crate.
 
 use super::parse;
-use super::{compile, holds, member, pike_with, sorted_classes, Inst, Node};
+use super::{compile, pike_groups, pike_with, sorted_classes, Inst, Node};
 
 /// A slot that is not set.
 const UNSET: usize = usize::MAX;
@@ -162,7 +162,7 @@ impl Regex {
     pub fn captures(&self, text: &str) -> Option<Captures> {
         let d = decode(text);
         let slots = self.slots_len();
-        match pike_slots(&self.prog, &self.sorted, &d.chars, 0, slots) {
+        match pike_groups(&self.prog, &self.sorted, &d.chars, 0, slots) {
             Some(found) => Some(self.to_bytes(&d, &found)),
             None => None,
         }
@@ -189,7 +189,7 @@ impl Regex {
         let mut at: usize = 0;
         let mut last_end: usize = UNSET;
         while at <= d.chars.len() {
-            let found = match pike_slots(&self.prog, &self.sorted, &d.chars, at, slots) {
+            let found = match pike_groups(&self.prog, &self.sorted, &d.chars, at, slots) {
                 Some(f) => f,
                 None => break,
             };
@@ -220,151 +220,4 @@ impl Regex {
         }
         Captures { slots: slots }
     }
-}
-
-// ---- The PikeVM with groups
-
-/// The threads of one position: their points, and for each its slots, one thread after the other.
-#[derive(Drop)]
-struct Threads {
-    pcs: Vec<usize>,
-    slots: Vec<usize>,
-}
-
-/// What the stack of `add_slots` holds: a point to go to, or a slot to put back.
-#[derive(Clone, Copy, Drop)]
-enum Frame {
-    Explore(usize),
-    Restore(usize, usize),
-}
-
-/// Adds the thread at point `pc`, with slots `scratch`, and the points that follow it at `at` without reading, in
-/// order of preference. `scratch` is as it was when it returns.
-fn add_slots(
-    prog: &[Inst], text: &[u32], at: usize, pc: usize, marks: &mut Vec<usize>, list: &mut Threads,
-    scratch: &mut Vec<usize>, stack: &mut Vec<Frame>,
-) {
-    let mark = at.saturating_add(1);
-    stack.clear();
-    stack.push(Frame::Explore(pc));
-    while let Some(frame) = stack.pop() {
-        match frame {
-            Frame::Restore(slot, old) => {
-                if let Some(s) = scratch.get_mut(slot) {
-                    *s = old;
-                }
-            }
-            Frame::Explore(p) => {
-                let seen = match marks.get_mut(p) {
-                    Some(m) => {
-                        if *m == mark {
-                            true
-                        } else {
-                            *m = mark;
-                            false
-                        }
-                    }
-                    None => true,
-                };
-                if seen {
-                    continue;
-                }
-                match prog.get(p) {
-                    Some(Inst::Split(a, b)) => {
-                        stack.push(Frame::Explore(*b));
-                        stack.push(Frame::Explore(*a));
-                    }
-                    Some(Inst::Save(slot, next)) => {
-                        if let Some(s) = scratch.get_mut(*slot) {
-                            stack.push(Frame::Restore(*slot, *s));
-                            *s = at;
-                        }
-                        stack.push(Frame::Explore(*next));
-                    }
-                    Some(Inst::Check(kind, next)) => {
-                        if at <= text.len() && holds(*kind, text, at) {
-                            stack.push(Frame::Explore(*next));
-                        }
-                    }
-                    Some(Inst::Char(_, _)) | Some(Inst::Match) => {
-                        list.pcs.push(p);
-                        list.slots.extend_from_slice(scratch);
-                    }
-                    None => {}
-                }
-            }
-        }
-    }
-}
-
-/// The leftmost-first match that starts at `from` or later, with its slots in characters.
-fn pike_slots(prog: &[Inst], sorted: &[bool], text: &[u32], from: usize, slots: usize) -> Option<Vec<usize>>
-    requires { specs.Flags prog.now sorted.now }
-{
-    let n = prog.len();
-    let mut marks: Vec<usize> = vec![0; n];
-    let mut cur = Threads { pcs: Vec::new(), slots: Vec::new() };
-    let mut nxt = Threads { pcs: Vec::new(), slots: Vec::new() };
-    let mut scratch: Vec<usize> = vec![UNSET; slots];
-    let mut stack: Vec<Frame> = Vec::new();
-    let mut found: Option<Vec<usize>> = None;
-    let mut at = from;
-    loop {
-        if found.is_none() {
-            let mut k: usize = 0;
-            while k < scratch.len() {
-                if let Some(s) = scratch.get_mut(k) {
-                    *s = UNSET;
-                }
-                k += 1;
-            }
-            add_slots(prog, text, at, 0, &mut marks, &mut cur, &mut scratch, &mut stack);
-        }
-        if cur.pcs.is_empty() && found.is_some() {
-            break;
-        }
-        let c = match text.get(at) {
-            Some(v) => Some(*v),
-            None => None,
-        };
-        let mut k: usize = 0;
-        while k < cur.pcs.len() {
-            let pc = match cur.pcs.get(k) { Some(v) => *v, None => break };
-            let base = k.saturating_mul(slots);
-            // The slots of thread `k`.
-            let mut i: usize = 0;
-            while i < slots {
-                if let Some(s) = scratch.get_mut(i) {
-                    *s = match cur.slots.get(base.saturating_add(i)) { Some(v) => *v, None => UNSET };
-                }
-                i += 1;
-            }
-            match prog.get(pc) {
-                Some(Inst::Match) => {
-                    let mut copy: Vec<usize> = Vec::new();
-                    copy.extend_from_slice(&scratch);
-                    found = Some(copy);
-                    break;
-                }
-                Some(Inst::Char(ranges, next)) => {
-                    if let Some(x) = c {
-                        let fast = match sorted.get(pc) { Some(b) => *b, None => false };
-                        if member(fast, ranges.as_slice(), x) {
-                            add_slots(prog, text, at.saturating_add(1), *next, &mut marks, &mut nxt, &mut scratch, &mut stack);
-                        }
-                    }
-                }
-                _ => {}
-            }
-            k += 1;
-        }
-        core::mem::swap(&mut cur, &mut nxt);
-        nxt.pcs.clear();
-        nxt.slots.clear();
-        if at >= text.len() {
-            break;
-        }
-        at += 1;
-    }
-    found
 }

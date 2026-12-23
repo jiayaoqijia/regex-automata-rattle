@@ -1,0 +1,324 @@
+-- Copyright 2026 The regex-automata-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The groups. Whether a way gives a match does not depend on the slots that it carries, so a point passed before
+-- gives nothing new, whatever slots the later way has; and the lemmas of `Prio` for the search with slots.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use None, Option, Some, ⊤
+from Rattle.regex_automata.specs use
+    Follows, eps_g, eps_step_g, has, holds, in_ranges, leaf_g, next_g, orelse, pend_g, starts_g, unset_slot, unwind,
+    upto, value_g, way_g, without
+from Rattle.regex_automata.types use Char, Check, Explore, Frame, Inst, Match, Restore, Save, Split
+from Rattle.regex_automata.crate.proofs.Prio use
+    and_l, and_r, and_false_r, b_cases, cond_f, cond_t, f_t, has_without_sub, none_some, orelse_assoc, orelse_none,
+    orelse_none_r
+from native.Bool use eqb, leb, ltb
+from native.List use
+    drop, drop-append_of_le, drop-drop, get_or, length, length-append, length-drop, length-set, length-take, length-take_of_le, replicate, set,
+    take, take-add, take-append_of_le, take-suc, take_of_length-le
+from native.Nat use mul-le-mul_left, mul_comm
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Whether there is a value
+
+abbrev pub nothing : {A : Type 0} → Option A → Bool
+nothing None = true
+nothing (Some v) = false
+
+pub nothing_orelse : {A : Type 0} (x y : Option A) → nothing (orelse x y) ≡ (nothing x && nothing y)
+nothing_orelse None y = refl
+nothing_orelse (Some v) y = refl
+
+pub nothing_cond : {A : Type 0} (b : Bool) (x : Option A) → nothing (cond b x None) ≡ cond b (nothing x) true
+nothing_cond true x = refl
+nothing_cond false x = refl
+
+pub nothing_none : {A : Type 0} (x : Option A) → nothing x ≡ true → x ≡ None
+nothing_none None e = refl
+nothing_none (Some v) e = absurd (f_t e)
+
+pub none_nothing : {A : Type 0} (x : Option A) → x ≡ None → nothing x ≡ true
+none_nothing x e = ap (λ o. nothing o) e
+
+abbrev pub Cont : Type 0
+Cont = ℕ → List ℕ → Option (List ℕ)
+
+-- A way on whose slots do not decide whether it gives anything.
+abbrev pub Indep : Cont → Type 0
+Indep c = (nx : ℕ) (s s2 : List ℕ) → nothing (c nx s) ≡ nothing (c nx s2)
+
+pub leaf_indep : (text : List ℕ) (i : ℕ) (cont : Cont) (x : Inst) (s s2 : List ℕ) → Indep cont
+    → nothing (leaf_g text i cont x s) ≡ nothing (leaf_g text i cont x s2)
+leaf_indep text i cont (Char ranges next) s s2 h =
+    nothing_cond (ltb i (length text) && in_ranges ranges (get_or text i 0)) (cont next s)
+      ∙ ap (λ v. cond (ltb i (length text) && in_ranges ranges (get_or text i 0)) v true) (h next s s2)
+      ∙ sym (nothing_cond (ltb i (length text) && in_ranges ranges (get_or text i 0)) (cont next s2))
+leaf_indep text i cont Match s s2 h = refl
+leaf_indep text i cont (Check kind next) s s2 h = refl
+leaf_indep text i cont (Split a b) s s2 h = refl
+leaf_indep text i cont (Save g next) s s2 h = refl
+
+pub step_indep : (rec : ℕ → List ℕ → List ℕ → Option (List ℕ)) (text : List ℕ) (i : ℕ) (cont : Cont) (q : ℕ)
+    (rem : List ℕ) (x : Inst) (s s2 : List ℕ)
+    → ((y : ℕ) (r t t2 : List ℕ) → nothing (rec y r t) ≡ nothing (rec y r t2)) → Indep cont
+    → nothing (eps_step_g rec text i cont q rem s x) ≡ nothing (eps_step_g rec text i cont q rem s2 x)
+step_indep rec text i cont q rem (Char ranges next) s s2 hr hc = leaf_indep text i cont (Char ranges next) s s2 hc
+step_indep rec text i cont q rem (Check kind next) s s2 hr hc =
+    nothing_cond (holds kind text i) (rec next (without q rem) s)
+      ∙ ap (λ v. cond (holds kind text i) v true) (hr next (without q rem) s s2)
+      ∙ sym (nothing_cond (holds kind text i) (rec next (without q rem) s2))
+step_indep rec text i cont q rem (Split a b) s s2 hr hc =
+    nothing_orelse (rec a (without q rem) s) (rec b (without q rem) s)
+      ∙ ap (λ v. v && nothing (rec b (without q rem) s)) (hr a (without q rem) s s2)
+      ∙ ap (λ v. nothing (rec a (without q rem) s2) && v) (hr b (without q rem) s s2)
+      ∙ sym (nothing_orelse (rec a (without q rem) s2) (rec b (without q rem) s2))
+step_indep rec text i cont q rem (Save g next) s s2 hr hc = hr next (without q rem) (set s g i) (set s2 g i)
+step_indep rec text i cont q rem Match s s2 hr hc = refl
+
+pub eps_indep : (k : ℕ) (prog : List Inst) (text : List ℕ) (i : ℕ) (cont : Cont) (q : ℕ) (rem s s2 : List ℕ)
+    → Indep cont → nothing (eps_g k prog text i cont q rem s) ≡ nothing (eps_g k prog text i cont q rem s2)
+eps_indep zero prog text i cont q rem s s2 hc = refl
+eps_indep (suc k) prog text i cont q rem s s2 hc =
+    let c = has rem q && ltb q (length prog) in
+    let rec : ℕ → List ℕ → List ℕ → Option (List ℕ) = λ y r t. eps_g k prog text i cont y r t in
+    nothing_cond c (eps_step_g rec text i cont q rem s (get_or prog q Match))
+      ∙ ap (λ v. cond c v true)
+          (step_indep rec text i cont q rem (get_or prog q Match) s s2
+            (λ y r t t2. eps_indep k prog text i cont y r t t2 hc) hc)
+      ∙ sym (nothing_cond c (eps_step_g rec text i cont q rem s2 (get_or prog q Match)))
+
+pub way_indep : (m : ℕ) (prog : List Inst) (text : List ℕ) (i q : ℕ) (s s2 : List ℕ)
+    → nothing (way_g m prog text i q s) ≡ nothing (way_g m prog text i q s2)
+way_indep zero prog text i q s s2 =
+    eps_indep (length prog) prog text i (λ nx t. None) q (upto (length prog)) s s2 (λ nx t t2. refl)
+way_indep (suc m) prog text i q s s2 =
+    eps_indep (length prog) prog text i (λ nx t. way_g m prog text (suc i) nx t) q (upto (length prog)) s s2
+      (λ nx t t2. way_indep m prog text (suc i) nx t t2)
+
+pub next_indep : (prog : List Inst) (text : List ℕ) (at : ℕ) → Indep (next_g prog text at)
+next_indep prog text at nx s s2 = way_indep (length text - suc at) prog text (suc at) nx s s2
+
+pub leaf_none_any : (prog : List Inst) (text : List ℕ) (at : ℕ) (x : Inst) (s : List ℕ)
+    → leaf_g text at (next_g prog text at) x s ≡ None → (s2 : List ℕ) → leaf_g text at (next_g prog text at) x s2 ≡ None
+leaf_none_any prog text at x s e s2 =
+    nothing_none (leaf_g text at (next_g prog text at) x s2)
+      (sym (leaf_indep text at (next_g prog text at) x s s2 (next_indep prog text at))
+        ∙ none_nothing (leaf_g text at (next_g prog text at) x s) e)
+
+-- ---- `eps_g` by cases
+
+pub eps_g_out : (k : ℕ) (prog : List Inst) (text : List ℕ) (i : ℕ) (cont : Cont) (q : ℕ) (rem sl : List ℕ)
+    → length prog ≤ q → eps_g k prog text i cont q rem sl ≡ None
+eps_g_out zero prog text i cont q rem sl le = refl
+eps_g_out (suc k) prog text i cont q rem sl le =
+    cond_f (has rem q && ltb q (length prog)) _ None (and_false_r (has rem q) (ltb q (length prog)) (grind (le)))
+
+pub eps_g_open : (k : ℕ) (prog : List Inst) (text : List ℕ) (i : ℕ) (cont : Cont) (q : ℕ) (rem sl : List ℕ)
+    → has rem q ≡ true → q < length prog
+    → eps_g (suc k) prog text i cont q rem sl
+      ≡ eps_step_g (λ y r s. eps_g k prog text i cont y r s) text i cont q rem sl (get_or prog q Match)
+eps_g_open k prog text i cont q rem sl h lt =
+    cond_t (has rem q && ltb q (length prog)) _ None (grind (h, lt))
+
+pub eps_g_shut : (k : ℕ) (prog : List Inst) (text : List ℕ) (i : ℕ) (cont : Cont) (q : ℕ) (rem sl : List ℕ)
+    → has rem q ≡ false → eps_g k prog text i cont q rem sl ≡ None
+eps_g_shut zero prog text i cont q rem sl h = refl
+eps_g_shut (suc k) prog text i cont q rem sl h =
+    cond_f (has rem q && ltb q (length prog)) _ None (grind (h))
+
+-- Past the end of the text, what comes after reading does not count.
+pub step_g_cont : (rec1 rec2 : ℕ → List ℕ → List ℕ → Option (List ℕ)) (text : List ℕ) (i : ℕ) (c1 c2 : Cont) (q : ℕ)
+    (rem sl : List ℕ) (x : Inst) → ((y : ℕ) (r s : List ℕ) → rec1 y r s ≡ rec2 y r s) → length text ≤ i
+    → eps_step_g rec1 text i c1 q rem sl x ≡ eps_step_g rec2 text i c2 q rem sl x
+step_g_cont rec1 rec2 text i c1 c2 q rem sl (Char ranges next) h le =
+    let f : (ltb i (length text) && in_ranges ranges (get_or text i 0)) ≡ false = grind (le) in
+    cond_f _ (c1 next sl) None f ∙ sym (cond_f _ (c2 next sl) None f)
+step_g_cont rec1 rec2 text i c1 c2 q rem sl (Check kind next) h le =
+    ap (λ v. cond (holds kind text i) v None) (h next (without q rem) sl)
+step_g_cont rec1 rec2 text i c1 c2 q rem sl (Split a b) h le =
+    ap (λ v. orelse v (rec1 b (without q rem) sl)) (h a (without q rem) sl)
+      ∙ ap (λ v. orelse (rec2 a (without q rem) sl) v) (h b (without q rem) sl)
+step_g_cont rec1 rec2 text i c1 c2 q rem sl (Save g next) h le = h next (without q rem) (set sl g i)
+step_g_cont rec1 rec2 text i c1 c2 q rem sl Match h le = refl
+
+pub eps_g_cont : (k : ℕ) (prog : List Inst) (text : List ℕ) (i : ℕ) (c1 c2 : Cont) (q : ℕ) (rem sl : List ℕ)
+    → length text ≤ i → eps_g k prog text i c1 q rem sl ≡ eps_g k prog text i c2 q rem sl
+eps_g_cont zero prog text i c1 c2 q rem sl le = refl
+eps_g_cont (suc k) prog text i c1 c2 q rem sl le =
+    let ih : (y : ℕ) (r s : List ℕ) → eps_g k prog text i c1 y r s ≡ eps_g k prog text i c2 y r s =
+      λ y r s. eps_g_cont k prog text i c1 c2 y r s le in
+    ap (λ v. cond (has rem q && ltb q (length prog)) v None)
+      (step_g_cont (λ y r s. eps_g k prog text i c1 y r s) (λ y r s. eps_g k prog text i c2 y r s) text i c1 c2 q rem sl
+        (get_or prog q Match) ih le)
+
+-- ---- A point passed before gives nothing new
+
+pub dead_g : (k : ℕ) (prog : List Inst) (text : List ℕ) (at : ℕ) (cont : Cont) (marks rem : List ℕ) (q : ℕ)
+    (sl : List ℕ)
+    → ((x : ℕ) → x < length prog → has rem x ≡ true → get_or marks x 0 ≡ suc at → (y : ℕ) → y < length prog
+        → Follows text (get_or prog x Match) at y → get_or marks y 0 ≡ suc at)
+    → ((x : ℕ) → x < length prog → get_or marks x 0 ≡ suc at → (s : List ℕ)
+        → leaf_g text at cont (get_or prog x Match) s ≡ None)
+    → (get_or marks q 0 ≡ suc at) ⊎ (length prog ≤ q)
+    → eps_g k prog text at cont q rem sl ≡ None
+dead_g zero prog text at cont marks rem q sl hs hv mq = refl
+dead_g (suc k) prog text at cont marks rem q sl hs hv mq =
+    let ih : (y : ℕ) (s : List ℕ) → (get_or marks y 0 ≡ suc at) ⊎ (length prog ≤ y)
+        → eps_g k prog text at cont y (without q rem) s ≡ None =
+      λ y s my. dead_g k prog text at cont marks (without q rem) y s
+        (λ x lx hx mx. hs x lx (has_without_sub q x rem hx) mx) hv my in
+    elim (b_cases (has rem q && ltb q (length prog))) [
+      | inr g ↦ cond_f _ _ None g
+      | inl g ↦
+        let hq : has rem q ≡ true = and_l (has rem q) (ltb q (length prog)) g in
+        let lq : q < length prog = grind (and_r (has rem q) (ltb q (length prog)) g) in
+        let mk : get_or marks q 0 ≡ suc at = elim mq [ inl m ↦ m | inr ge ↦ absurd omega ] in
+        let succ : (y : ℕ) → Follows text (get_or prog q Match) at y → (get_or marks y 0 ≡ suc at) ⊎ (length prog ≤ y) =
+          λ y f. elim (dec y) [ inl ly ↦ inl (hs q lq hq mk y ly f) | inr ge ↦ inr ge ] in
+        cond_t _ _ None g ∙ step (get_or prog q Match) refl succ (hv q lq mk sl) ih
+    ]
+  where
+    dec : (y : ℕ) → (y < length prog) ⊎ (length prog ≤ y)
+    dec y = omega
+    step : (x : Inst) → get_or prog q Match ≡ x
+      → ((y : ℕ) → Follows text (get_or prog q Match) at y → (get_or marks y 0 ≡ suc at) ⊎ (length prog ≤ y))
+      → leaf_g text at cont (get_or prog q Match) sl ≡ None
+      → ((y : ℕ) (s : List ℕ) → (get_or marks y 0 ≡ suc at) ⊎ (length prog ≤ y)
+          → eps_g k prog text at cont y (without q rem) s ≡ None)
+      → eps_step_g (λ y r s. eps_g k prog text at cont y r s) text at cont q rem sl x ≡ None
+    step (Char ranges next) e sc lv ih2 = subst (λ x. leaf_g text at cont x sl ≡ None) e lv
+    step Match e sc lv ih2 = absurd (none_some sl (sym (subst (λ x. leaf_g text at cont x sl ≡ None) e lv)))
+    step (Check kind next) e sc lv ih2 =
+      elim (b_cases (holds kind text at)) [
+        | inl ht ↦
+          cond_t _ _ None ht
+            ∙ ih2 next sl (sc next (subst (λ x. Follows text x at next) (sym e) (ht, refl)))
+        | inr hf ↦ cond_f _ _ None hf
+      ]
+    step (Split a b) e sc lv ih2 =
+      let ea = ih2 a sl (sc a (subst (λ x. Follows text x at a) (sym e) (inl refl))) in
+      let eb = ih2 b sl (sc b (subst (λ x. Follows text x at b) (sym e) (inr refl))) in
+      ap (λ v. orelse v (eps_g k prog text at cont b (without q rem) sl)) ea ∙ eb
+    step (Save gs next) e sc lv ih2 = ih2 next (set sl gs at) (sc next (subst (λ x. Follows text x at next) (sym e) refl))
+
+-- ---- Ways and starts
+
+pub way_g_unfold : (prog : List Inst) (text : List ℕ) (at q : ℕ) (sl : List ℕ) → at ≤ length text
+    → way_g (length text - at) prog text at q sl
+      ≡ eps_g (length prog) prog text at (next_g prog text at) q (upto (length prog)) sl
+way_g_unfold prog text at q sl le =
+    let cases : (at < length text) ⊎ (length text ≤ at) = omega in
+    elim cases [
+      | inl lt ↦
+        let e : length text - at ≡ suc (length text - suc at) = omega in
+        ap (λ m. way_g m prog text at q sl) e
+      | inr ge ↦
+        let e : length text - at ≡ 0 = omega in
+        ap (λ m. way_g m prog text at q sl) e
+          ∙ eps_g_cont (length prog) prog text at (λ nx s. None) (next_g prog text at) q (upto (length prog)) sl ge
+    ]
+
+pub starts_g_more : (prog : List Inst) (text : List ℕ) (s n : ℕ) → s < length text
+    → starts_g (length text - s) prog text s n
+      ≡ orelse (way_g (length text - s) prog text s 0 (replicate n unset_slot)) (starts_g (length text - suc s) prog text (suc s) n)
+starts_g_more prog text s n lt =
+    let e : length text - s ≡ suc (length text - suc s) = omega in
+    ap (λ m. starts_g m prog text s n) e
+
+pub starts_g_last : (prog : List Inst) (text : List ℕ) (s n : ℕ) → length text ≤ s
+    → starts_g (length text - s) prog text s n ≡ way_g (length text - s) prog text s 0 (replicate n unset_slot)
+starts_g_last prog text s n ge =
+    let e : length text - s ≡ 0 = omega in
+    ap (λ m. starts_g m prog text s n) e
+
+-- ---- What a list gives
+
+pub le_mul : (a b n : ℕ) → a ≤ b → a * n ≤ b * n
+le_mul a b n h =
+    let m : n * a ≤ n * b = mul-le-mul_left n h in
+    subst (λ v. v ≤ b * n) (mul_comm n a) (subst (λ v. n * a ≤ v) (mul_comm n b) m)
+
+pub value_g_snoc : (prog : List Inst) (text : List ℕ) (at : ℕ) (ps ss : List ℕ) (p : ℕ) (sc : List ℕ) (n : ℕ)
+    → length ss ≡ length ps * n → length sc ≡ n
+    → value_g prog text at (ps ++ [ p ]) (ss ++ sc) n
+      ≡ orelse (value_g prog text at ps ss n) (leaf_g text at (next_g prog text at) (get_or prog p Match) sc)
+value_g_snoc prog text at [] ss p sc n ls lc =
+    let l0 : length ss ≤ 0 = omega (ls) in
+    let tk : take n (ss ++ sc) ≡ sc =
+      take_of_length-le (ss ++ sc) (omega (length-append ss sc, lc, l0)) ∙ ap (λ l. l ++ sc) (empty ss l0) in
+    orelse_none_r _ ∙ ap (λ t. leaf_g text at (next_g prog text at) (get_or prog p Match) t) tk
+  where
+    empty : (xs : List ℕ) → length xs ≤ 0 → xs ≡ []
+    empty [] h = refl
+    empty (x ∷ xs) h = absurd omega
+value_g_snoc prog text at (x ∷ ps) ss p sc n ls lc =
+    let ln : n ≤ length ss = omega (ls) in
+    let ld : length (drop n ss) ≡ length ps * n = length-drop n ss ∙ omega (ls) in
+    let cont = next_g prog text at in
+    let lx = leaf_g text at cont (get_or prog x Match) (take n ss) in
+    ap (λ t. orelse (leaf_g text at cont (get_or prog x Match) t) (value_g prog text at (ps ++ [ p ]) (drop n (ss ++ sc)) n))
+      (take-append_of_le n ss sc ln)
+      ∙ ap (λ d. orelse lx (value_g prog text at (ps ++ [ p ]) d n)) (drop-append_of_le n ss sc ln)
+      ∙ ap (λ v. orelse lx v) (value_g_snoc prog text at ps (drop n ss) p sc n ld lc)
+      ∙ sym (orelse_assoc lx (value_g prog text at ps (drop n ss) n) (leaf_g text at cont (get_or prog p Match) sc))
+
+-- A list that gives nothing: no point of it gives anything, with any slots.
+pub value_g_none : (prog : List Inst) (text : List ℕ) (at : ℕ) (ps ss : List ℕ) (n : ℕ)
+    → value_g prog text at ps ss n ≡ None → (z : ℕ) → z < length ps → (s : List ℕ)
+    → leaf_g text at (next_g prog text at) (get_or prog (get_or ps z 0) Match) s ≡ None
+value_g_none prog text at [] ss n e z lt s = absurd omega
+value_g_none prog text at (x ∷ ps) ss n e zero lt s =
+    leaf_none_any prog text at (get_or prog x Match) (take n ss) (orelse_none _ _ e).0 s
+value_g_none prog text at (x ∷ ps) ss n e (suc z) lt s =
+    value_g_none prog text at ps (drop n ss) n (orelse_none _ _ e).1 z (omega (lt)) s
+
+pub value_g_take : (prog : List Inst) (text : List ℕ) (at : ℕ) (ps ss : List ℕ) (k n : ℕ) → length ss ≡ length ps * n
+    → k < length ps
+    → value_g prog text at (take (suc k) ps) (take (suc k * n) ss) n
+      ≡ orelse (value_g prog text at (take k ps) (take (k * n) ss) n)
+          (leaf_g text at (next_g prog text at) (get_or prog (get_or ps k 0) Match) (take n (drop (k * n) ss)))
+value_g_take prog text at ps ss k n ls lt =
+    let m1 : suc k * n ≤ length ps * n = le_mul (suc k) (length ps) n lt in
+    let sm : suc k * n ≡ k * n + n = omega in
+    let tp : take (suc k) ps ≡ take k ps ++ [ get_or ps k 0 ] = take-suc ps k 0 lt in
+    let ts : take (suc k * n) ss ≡ take (k * n) ss ++ take n (drop (k * n) ss) =
+      ap (λ m. take m ss) sm ∙ take-add (k * n) n ss in
+    let lk : length (take (k * n) ss) ≡ length (take k ps) * n =
+      length-take_of_le (k * n) ss (omega (ls, m1, sm))
+        ∙ ap (λ v. v * n) (sym (length-take_of_le k ps (omega (lt)))) in
+    let lr : length (take n (drop (k * n) ss)) ≡ n =
+      length-take_of_le n (drop (k * n) ss) (omega (length-drop (k * n) ss, ls, m1, sm)) in
+    ap (λ a. value_g prog text at a (take (suc k * n) ss) n) tp
+      ∙ ap (λ b. value_g prog text at (take k ps ++ [ get_or ps k 0 ]) b n) ts
+      ∙ value_g_snoc prog text at (take k ps) (take (k * n) ss) (get_or ps k 0) (take n (drop (k * n) ss)) n lk lr
+
+-- ---- What the stack gives
+
+abbrev pub GG : Type 0
+GG = ℕ × List ℕ × List ℕ
+
+pub pend_g_app : (prog : List Inst) (text : List ℕ) (at : ℕ) (cont : Cont) (xs ys : List Frame) (gx gy : List GG)
+    → length gx ≡ length xs → length gy ≡ length ys
+    → pend_g prog text at cont (xs ++ ys) (gx ++ gy) ≡ orelse (pend_g prog text at cont ys gy) (pend_g prog text at cont xs gx)
+pend_g_app prog text at cont [] ys [] gy lx ly = sym (orelse_none_r _)
+pend_g_app prog text at cont [] ys (g ∷ gx) gy lx ly = absurd omega
+pend_g_app prog text at cont (f ∷ xs) ys [] gy lx ly = absurd omega
+pend_g_app prog text at cont (Explore x ∷ xs) ys (g ∷ gx) gy lx ly =
+    ap (λ v. orelse v (eps_g g.0 prog text at cont x g.1 g.2)) (pend_g_app prog text at cont xs ys gx gy (omega (lx)) ly)
+      ∙ orelse_assoc (pend_g prog text at cont ys gy) (pend_g prog text at cont xs gx) (eps_g g.0 prog text at cont x g.1 g.2)
+pend_g_app prog text at cont (Restore a b ∷ xs) ys (g ∷ gx) gy lx ly =
+    pend_g_app prog text at cont xs ys gx gy (omega (lx)) ly
+
+pub unwind_app : (xs ys : List Frame) (sl : List ℕ) → unwind (xs ++ ys) sl ≡ unwind xs (unwind ys sl)
+unwind_app [] ys sl = refl
+unwind_app (Explore x ∷ xs) ys sl = unwind_app xs ys sl
+unwind_app (Restore g o ∷ xs) ys sl = ap (λ t. set t g o) (unwind_app xs ys sl)
+
+pub length_unwind : (xs : List Frame) (sl : List ℕ) → length (unwind xs sl) ≡ length sl
+length_unwind [] sl = refl
+length_unwind (Explore x ∷ xs) sl = length_unwind xs sl
+length_unwind (Restore g o ∷ xs) sl = length-set (unwind xs sl) g o ∙ length_unwind xs sl

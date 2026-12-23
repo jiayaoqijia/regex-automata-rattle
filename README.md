@@ -47,12 +47,13 @@
 > [!IMPORTANT]
 > **Proved:** what a pattern matches, by rules on its syntax tree; that the compiler builds the crate's graph of it;
 > that the PikeVM's match is a match, that none starts earlier, that it finds one whenever one exists, and that its end
-> is the leftmost-first one, the end of the first way through the graph in the order of preference; that it adds at
-> most (length + 1) × (size + 3) threads; that searching a class by halves gives what a scan gives; and that no
-> function of the library panics.
+> is the leftmost-first one, the end of the first way through the graph in the order of preference; that the groups
+> are those of the same way; that it adds at most (length + 1) × (size + 3) threads; that searching a class by halves
+> gives what a scan gives; and that no function of the library panics.
 > **Only tested:** the parser, which reads the syntax of regex-syntax with the flags `i`, `m`, `s`, `U`, `x`, `R` and
 > `u`, classes with `&&`, `--` and `~~`, ASCII and Unicode classes, case folding, `\b` and its kinds, named groups and
-> counted repetitions; the groups of `captures`; and `find_iter` and `captures_iter`. They are compared with the crate in every case that it runs.
+> counted repetitions; the byte offsets of `captures`; and the steps of `find_iter` and `captures_iter`. They are
+> compared with the crate in every case that it runs.
 > **Missing:** byte patterns (`regex::bytes`), binary Unicode properties such as `\p{Alphabetic}`, script extensions,
 > word and sentence breaks, sets of patterns, and the crate's faster engines. It is 1.2 to 1.7 times as slow as the
 > crate's own PikeVM, `\w` included, and far slower than `regex::Regex`. The [whole list](#what-is-missing) is below.
@@ -84,9 +85,10 @@ assert!(re.find("no pairs").is_none());
 | A span that the PikeVM gives matches the pattern by the rules on its tree, and no match starts earlier | **Proved**, for every tree and text |
 | If it finds nothing, no span of the text matches | **Proved** |
 | Its end is the leftmost-first one: that of the first way through the graph, in the order of preference | **Proved** |
+| Its groups are those of that first way: where it last passed each group's start and end | **Proved** |
 | It adds at most (length + 1) × (size + 3) threads | **Proved** |
 | No function panics, the parser included | **Proved**, for every input |
-| The parser reads a pattern as regex-syntax does, and the groups are the crate's | **Tested**: the same in all 90,529 cases that both take, 0 different |
+| The parser reads a pattern as regex-syntax does, and the matches and groups are the crate's | **Tested**: the same in all 90,529 cases that both take, 0 different |
 | It runs in 1.2 to 1.7 times the time of the crate's PikeVM, and compiles a pattern 16 times as fast | **Measured**, on one machine |
 
 **Related work.** [coilregex](https://github.com/iluebbe/coilregex/tree/c6cdef8e777c164b07524ace4cc43a5144d85040/coilregex)
@@ -191,9 +193,10 @@ flowchart LR
     compile --> pike["<b>pike</b><br/>proved: a real match, none missed,<br/>the leftmost-first one"]
     tree -. "Matches, by rules" .-> spec["the definition"]
     pike -. "accept_sound, accept_complete" .-> spec
+    compile --> groups["<b>pike_groups</b><br/>proved: the groups of the first way"]
     classDef good fill:#d3f9d8,stroke:#2b8a3e,color:#1b1b1b
     classDef tested fill:#fff3bf,stroke:#e67700,color:#1b1b1b
-    class compile,pike good
+    class compile,pike,groups good
     class parse tested
 ```
 
@@ -248,6 +251,25 @@ is cut, as the PikeVM drops a thread that is already in its list. The answer is 
 end, with the end of its first way. The proof keeps, through each step of `add` and of the scan, an equation between
 what the PikeVM's lists give, read in order, and what this search still has to give.
 
+**The groups are those of the first way.** `groups_chars(tree, text, slots)` runs `pike_groups`, a PikeVM whose
+threads carry slots, two for each group. Its answer is that of `first_groups`, the same search by clauses as
+`first_match`, in which a way also notes the position where it passes each `Save` point:
+
+```rattle
+pub fn groups_chars(pattern: &Node, text: &[u32], slots: usize) -> Option<Option<Vec<usize>>>
+    ensures refused { (result ≡ None) ↔ (specs.checked pattern.now ≡ None) }
+    ensures groups {
+        (g : Option (List ℕ)) → result ≡ Some g → g ≡ specs.first_groups (specs.program pattern.now) text.now 0 slots
+    }
+```
+
+A slot that the first way never set is `usize::MAX`. `add_groups` follows the ways from a point with one array of
+slots: a `Save` notes the old value on the stack and sets the new one, and the old value is put back when the stack
+comes to it, so each way sees exactly the slots that its own path set. The proof keeps, for each frame on the stack,
+the slots that its way will see, and shows that whether a way ends does not depend on the slots: that is why marking a
+point once a position stays right with groups. `Regex::captures` and `captures_iter` call `pike_groups`, and with it
+`find_iter`.
+
 **A large class is searched by halves.** `sorted_classes` marks the classes whose ranges are in order and apart, and
 is proved to mark only those. The PikeVM searches a marked class by halving (`in_sorted`), which is proved to give
 what the scan from the start (`in_ranges`) gives for such a list. `Regex::new` marks the classes once. The parser
@@ -265,10 +287,8 @@ that covers.
 | Part | How |
 |:--|:--|
 | The parser, and the refusals | Its tree gives the crate's answers on every case, and it refuses what the crate refuses |
-| The groups of a match | `captures_iter` agrees with the crate's on every group of every match |
-| Byte offsets, and the rule for an empty match right after another | The same comparison |
-
-The proofs say which match is found, but not yet where its groups are. That is the next step.
+| Byte offsets, and the rule for an empty match right after another | `captures_iter` agrees with the crate's on every group of every match |
+| That `Regex` passes a pattern's program and number of slots to the proved functions | The same comparison |
 
 ### What the proofs rest on
 
@@ -281,12 +301,14 @@ Lines, with comments:
 
 | Code | Contracts and specification | Proofs |
 |--:|--:|--:|
-| 699 proved, 1,797 tested only | 1,413 | 4,076 |
+| 896 proved, 1,650 tested only | 1,565 | 5,917 |
 
 Most of the proofs are about the graph: that the compiler's points fit together, that a walk through a repetition is a
 repetition of walks, and that the PikeVM's list of threads, with the points it marks as seen, keeps every walk that may
 still match. About a third are about order: that the lists, read in order, give the first way of the search by
-preference, for which `add` keeps a ghost note of the points each way on its stack may still pass. Before any proof, a backtracking model of the definition in Rust was compared with the crate's PikeVM in
+preference, for which `add` keeps a ghost note of the points each way on its stack may still pass, and `add_groups`
+also of the slots that each way will see. Before any proof, a backtracking model of the definition in Rust was
+compared with the crate's PikeVM in
 23.9 million searches, to settle how the graph cuts empty loops.
 
 ## Design
@@ -321,10 +343,12 @@ them, and `Regex` turns positions into byte offsets.
 | `compile(&Node)` | The program of a tree | Proved |
 | `pike(&[Inst], &[u32])` | The PikeVM on a program | Proved |
 | `pike_with(&[Inst], &[bool], &[u32])` | The same, with the classes to search by halves given | Proved |
+| `groups_chars(&Node, &[u32], usize)` | The groups of the leftmost-first match | Proved |
+| `pike_groups(&[Inst], &[bool], &[u32], usize, usize)` | The PikeVM with groups, from a start | Proved |
 | `sorted_classes(&[Inst])` | Which classes have their ranges in order, for `pike_with` | Proved |
 | `Regex::new(&str)` | Parses and compiles a pattern | Never panics; the rest tested |
 | `Regex::is_match`, `Regex::find` | As above, on `&str`, with byte offsets | Run `pike`; the offsets tested |
-| `Regex::captures`, `captures_iter`, `find_iter` | Matches with groups, and all of them | Never panic; the rest tested |
+| `Regex::captures`, `captures_iter`, `find_iter` | Matches with groups, and all of them | Run `pike_groups`; the offsets and the iteration tested |
 | `Regex::captures_len`, `group_index` | The number of groups, and the number of a name | Tested |
 | `parse::parse(&[u32])` | The tree of a pattern, and the names of its groups | Never panics; the rest tested |
 
@@ -404,6 +428,12 @@ point, `\b` swapped with `\B`, two threads counted for one, a thread that starts
 character too long, a result for a tree that can't be compiled, an `is_match_chars` that says the opposite, one that
 always gives `None`, and in the example a class of digits without `9`.
 
+For the groups, fifteen more were planted, and the build refused all fifteen; eleven of them with an open goal or a
+proof that fails at a value: slots read from the wrong thread, in either function that reads them, a buffer of slots
+not emptied first, an unset slot written as 0, every other slot copied, a choice followed the wrong way round, a group
+that starts one position late, a point marked for the wrong position, a match given the first thread's groups, a
+search that starts at 0 and not where it was asked, and a `groups_chars` that always says that nothing matches.
+
 ## Benchmarks
 
 The time to search 64 KiB of words, numbers and a few addresses for all matches, in milliseconds; the lower the better.
@@ -439,6 +469,10 @@ class is a list of ranges, and `\w` has 796 of them; when its ranges are in orde
 the PikeVM searches it by halves, in about ten steps. The crate compiles a class into a small automaton over
 bytes instead, which is why compiling is faster here.
 
+These times are of the version before the groups were proved, measured on a quiet machine. Every search of `Regex`
+now runs `pike_groups`; on a busy machine, with both versions taking turns in 15 rounds, it was within 3% of the
+earlier one in every row.
+
 `cargo run --release --manifest-path bench/rust/Cargo.toml --bin meta` (or `--bin pikevm`) and `bazel run //bench`
 time the same source, [`bench/src/times.rs`](bench/src/times.rs).
 
@@ -460,7 +494,8 @@ tree, so a program that builds its tree itself, as [`example`](example) does, ne
 ### Is the match the same as the crate's?
 
 In every test, yes, groups included. The proofs say that it is a match, that it starts as far left as any match, that
-a pattern that matches somewhere is found, and that its end is the leftmost-first one. The groups are not proved yet.
+a pattern that matches somewhere is found, that its end is the leftmost-first one, and that its groups are those of
+the same way.
 
 ### Can a pattern make it slow?
 
